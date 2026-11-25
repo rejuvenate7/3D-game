@@ -1,0 +1,148 @@
+using System.Collections.Generic;
+using HardArtcore.ShoreLine;
+using UnityEngine;
+
+// Matches planar ShoreLine water. Contact is evaluated against each surface's actual pose,
+// never against a fixed world-height death limit. No Rigidbody or solid water collider is needed.
+[DefaultExecutionOrder(11000)]
+[DisallowMultipleComponent]
+[RequireComponent(typeof(MeshFilter), typeof(MeshRenderer))]
+public class WaterHazardSurface : MonoBehaviour
+{
+    public enum HazardShape { OceanVolume, WaveWall }
+    public static readonly List<WaterHazardSurface> Active = new List<WaterHazardSurface>();
+    public HazardShape shape = HazardShape.OceanVolume;
+    [Min(0.01f)] public float wallThickness = 0.8f;
+    [Min(1f)] public float oceanDepth = 1000f;
+    [Tooltip("Small allowance for capsule sampling and the visual wave approximation.")]
+    [Min(0f)] public float contactPadding = 0.1f;
+    [Tooltip("Match the asset's Gerstner waves. GPU-only wakes and scene-depth damping cannot be sampled here.")]
+    public bool sampleAnimatedWaves = true;
+
+    public struct Pose
+    {
+        public Vector3 position, scale;
+        public Quaternion rotation;
+        public Matrix4x4 worldToLocal;
+        public Vector3 Up => rotation * Vector3.up;
+        public Vector3 Right => rotation * Vector3.right;
+        public Vector3 Forward => rotation * Vector3.forward;
+        public bool Tilted => Vector3.Dot(Up, Vector3.up) < 0.99999f;
+    }
+    public Pose PreviousPose { get; private set; }
+    private MeshFilter filter;
+    private MeshRenderer meshRenderer;
+    private Bounds localBounds;
+    private static readonly string[] WaveNames = { "_WaveA", "_WaveB", "_WaveC", "_WaveD" };
+    private readonly Vector4[] waves = new Vector4[4];
+    private float waveSpeed, waveFadeStart, waveFadeEnd, maximumAmplitude;
+    private int cacheFrame = -1;
+    private Camera waterCamera;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ClearRegistry() { Active.Clear(); }
+
+    private void OnEnable()
+    {
+        filter = GetComponent<MeshFilter>();
+        meshRenderer = GetComponent<MeshRenderer>();
+        cacheFrame = -1;
+        ResetPoseHistory();
+        if (!Active.Contains(this)) Active.Add(this);
+    }
+    private void OnDisable() { Active.Remove(this); }
+    private void LateUpdate() { PreviousPose = CapturePose(); }
+    public void ResetPoseHistory() { PreviousPose = CapturePose(); }
+
+    public Pose CapturePose()
+    {
+        Vector3 scale = transform.lossyScale;
+        // These water meshes must have positive scales and no sheared parents.
+        scale = new Vector3(Mathf.Max(0.0001f, Mathf.Abs(scale.x)),
+                            Mathf.Max(0.0001f, Mathf.Abs(scale.y)),
+                            Mathf.Max(0.0001f, Mathf.Abs(scale.z)));
+        Pose p = new Pose { position = transform.position, rotation = transform.rotation, scale = scale };
+        p.worldToLocal = Matrix4x4.TRS(p.position, p.rotation, p.scale).inverse;
+        return p;
+    }
+    public static Pose Interpolate(Pose a, Pose b, float t)
+    {
+        Pose p = new Pose {
+            position = Vector3.Lerp(a.position, b.position, t),
+            rotation = Quaternion.Slerp(a.rotation, b.rotation, t),
+            scale = Vector3.Lerp(a.scale, b.scale, t)
+        };
+        p.worldToLocal = Matrix4x4.TRS(p.position, p.rotation, p.scale).inverse;
+        return p;
+    }
+
+    private void RefreshMaterial()
+    {
+        if (cacheFrame == Time.frameCount) return;
+        cacheFrame = Time.frameCount;
+        localBounds = filter != null && filter.sharedMesh != null ? filter.sharedMesh.bounds : new Bounds();
+        Material m = meshRenderer != null ? meshRenderer.sharedMaterial : null;
+        int count = sampleAnimatedWaves && m != null && m.IsKeywordEnabled("_HAW_WAVES")
+            && m.HasProperty("_WaveCount") ? Mathf.Clamp(Mathf.RoundToInt(m.GetFloat("_WaveCount")), 0, 4) : 0;
+        for (int i = 0; i < 4; i++) waves[i] = i < count && m.HasProperty(WaveNames[i]) ? m.GetVector(WaveNames[i]) : Vector4.zero;
+        waveSpeed = m != null && m.HasProperty("_WaveSpeed") ? m.GetFloat("_WaveSpeed") : 0f;
+        waveFadeStart = m != null && m.HasProperty("_WaveFadeStart") ? m.GetFloat("_WaveFadeStart") : 150f;
+        waveFadeEnd = m != null && m.HasProperty("_WaveFadeEnd") ? m.GetFloat("_WaveFadeEnd") : 400f;
+        maximumAmplitude = GerstnerWaves.MaxAmplitude(waves);
+        WaterSurface surface = GetComponent<WaterSurface>();
+        waterCamera = surface != null && surface.FollowCamera != null ? surface.FollowCamera : Camera.main;
+    }
+
+    private static Vector3 Coordinates(Vector3 world, Pose p)
+    {
+        if (!p.Tilted) return world;
+        Vector3 relative = world - p.position;
+        return new Vector3(Vector3.Dot(relative, p.Right), Vector3.Dot(relative, p.Up), Vector3.Dot(relative, p.Forward));
+    }
+
+    private float SurfaceHeight(Vector3 coordinates, Pose p, float time)
+    {
+        float baseHeight = p.Tilted ? localBounds.center.y * p.scale.y
+                                  : p.position.y + localBounds.center.y * p.scale.y;
+        if (maximumAmplitude <= 0f) return baseHeight;
+        float height = GerstnerWaves.SampleHeight(coordinates, waves, waveSpeed, time, baseHeight);
+        if (waterCamera != null)
+        {
+            Vector3 cameraCoordinates = Coordinates(waterCamera.transform.position, p);
+            float distance = Vector2.Distance(new Vector2(coordinates.x, coordinates.z),
+                                             new Vector2(cameraCoordinates.x, cameraCoordinates.z));
+            float fade = 1f - Mathf.Clamp01((distance - waveFadeStart) / Mathf.Max(0.001f, waveFadeEnd - waveFadeStart));
+            height = Mathf.Lerp(baseHeight, height, fade);
+        }
+        return height;
+    }
+
+    public bool TouchesCapsule(Vector3 bottom, Vector3 top, float radius, Pose pose, float time)
+    {
+        RefreshMaterial();
+        if (filter == null || filter.sharedMesh == null) return false;
+        float reach = Mathf.Max(0.01f, radius) + Mathf.Max(0f, contactPadding);
+        // Sample sphere centers along the full capsule, including a sliding player's shorter body.
+        int segments = Mathf.Clamp(Mathf.CeilToInt(Vector3.Distance(bottom, top) / Mathf.Max(0.1f, radius)), 1, 32);
+        for (int i = 0; i <= segments; i++)
+        {
+            Vector3 center = Vector3.Lerp(bottom, top, i / (float)segments);
+            Vector3 local = pose.worldToLocal.MultiplyPoint3x4(center);
+            float footprintReach = reach + maximumAmplitude;
+            if (local.x < localBounds.min.x - footprintReach / pose.scale.x || local.x > localBounds.max.x + footprintReach / pose.scale.x ||
+                local.z < localBounds.min.z - footprintReach / pose.scale.z || local.z > localBounds.max.z + footprintReach / pose.scale.z) continue;
+            float restDistance = Vector3.Dot(center - pose.position, pose.Up) - localBounds.center.y * pose.scale.y;
+            float envelope = reach + maximumAmplitude;
+            if (shape == HazardShape.WaveWall && Mathf.Abs(restDistance) > envelope + wallThickness * 0.5f) continue;
+            if (shape == HazardShape.OceanVolume && (restDistance > envelope || restDistance < -oceanDepth - envelope)) continue;
+            Vector3 coordinates = Coordinates(center, pose);
+            float signedDistance = coordinates.y - SurfaceHeight(coordinates, pose, time);
+            if (shape == HazardShape.WaveWall)
+            {
+                if (Mathf.Abs(signedDistance) <= reach + wallThickness * 0.5f) return true;
+            }
+            else if (signedDistance <= reach && signedDistance >= -oceanDepth - reach) return true;
+        }
+        return false;
+    }
+}

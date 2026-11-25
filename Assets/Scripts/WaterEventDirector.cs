@@ -1,0 +1,297 @@
+using System.Collections.Generic;
+using HardArtcore.ShoreLine;
+using UnityEngine;
+
+[DefaultExecutionOrder(-200)]
+[DisallowMultipleComponent]
+public class WaterEventDirector : MonoBehaviour
+{
+    public static WaterEventDirector Active { get; private set; }
+    [Header("Scene references")]
+    [Tooltip("The WaterHazardSurface on your horizontal ocean mesh.")]
+    public WaterHazardSurface ocean;
+    [Tooltip("A project prefab with the rotated-water wall material and a WaterHazardSurface on its mesh root.")]
+    public WaterHazardSurface wavePrefab;
+    [Tooltip("Center of the play area. Marker +Z is North; +X is East. Keep it upright with scale 1.")]
+    public Transform arenaCenter;
+
+    [Header("Random ocean events (world units / seconds)")]
+    public bool oceanEvents = true;
+    [Tooltip("Random wait AFTER each completed water move.")]
+    public Vector2 oceanInterval = new Vector2(8f, 16f);
+    public Vector2 heightChange = new Vector2(2f, 6f);
+    public Vector2 oceanSpeed = new Vector2(0.5f, 2f);
+    public float minimumOceanHeight = -5f;
+    public float maximumOceanHeight = 25f;
+    [Range(0f, 1f)] public float riseChance = 0.65f;
+
+    [Header("Random wall waves")]
+    public bool wallWaves = true;
+    public Vector2 waveInterval = new Vector2(7f, 14f);
+    public Vector2 waveSpeed = new Vector2(6f, 15f);
+    [Min(1f)] public float spawnDistance = 100f;
+    [Tooltip("Use the ocean mesh's world-space X and Z lengths for every new wall's width and height.")]
+    public bool matchOceanSize = true;
+    [Tooltip("Fallback width when Match Ocean Size is off or Ocean has no valid mesh.")]
+    [Min(1f)] public float waveWidth = 160f;
+    [Tooltip("Fallback height when Match Ocean Size is off or Ocean has no valid mesh.")]
+    [Min(1f)] public float waveHeight = 35f;
+    [Tooltip("Amount of the wall extending below the ocean's base surface.")]
+    [Min(0f)] public float waveSubmerge = 3f;
+    [Min(0f)] public float despawnMargin = 20f;
+    [Range(1, 20)] public int maximumActiveWaves = 4;
+    public bool fromNorth = true, fromEast = true, fromSouth = true, fromWest = true;
+    [Tooltip("Move active walls vertically with the rising/descending ocean.")]
+    public bool wavesFollowOceanHeight = true;
+
+    [Header("Respawn and HUD")]
+    [Tooltip("Reset the ocean to its starting height, clear waves and restart the random timers on death.")]
+    public bool resetHazardsOnDeath = true;
+    [Min(0.1f)] public float messageSeconds = 4f;
+
+    private class MovingWave
+    {
+        public WaterHazardSurface surface;
+        public Vector3 direction;
+        public float speed, remainingDistance, height;
+    }
+    private readonly List<MovingWave> activeWaves = new List<MovingWave>();
+    private readonly List<int> directions = new List<int>();
+    private Vector3 startingOceanPosition;
+    private float targetHeight, currentOceanSpeed, nextOceanTime, nextWaveTime;
+    private bool movingOcean, initialized;
+
+    private void Awake()
+    {
+        if (Active != null && Active != this)
+        {
+            Debug.LogError("Use one WaterEventDirector in a scene.", this);
+            enabled = false;
+            return;
+        }
+        Active = this;
+    }
+    private void OnEnable()
+    {
+        if (Active == null) Active = this;
+        if (initialized) ScheduleEvents();
+    }
+    private void Start()
+    {
+        if (ocean != null)
+        {
+            ocean.shape = WaterHazardSurface.HazardShape.OceanVolume;
+            startingOceanPosition = ocean.transform.position;
+            // Include the authored starting water level so resetting does not immediately clamp it away.
+            minimumOceanHeight = Mathf.Min(minimumOceanHeight, startingOceanPosition.y);
+            maximumOceanHeight = Mathf.Max(maximumOceanHeight, startingOceanPosition.y);
+        }
+        if (oceanEvents && ocean == null) Debug.LogWarning("Assign Ocean to enable random ocean movement.", this);
+        if (wallWaves && wavePrefab == null) Debug.LogWarning("Assign Wave Prefab to enable incoming waves.", this);
+        if (arenaCenter == null) Debug.LogWarning("Assign Arena Center. Otherwise waves use this object's position and yaw.", this);
+        initialized = true;
+        ScheduleEvents();
+    }
+    private void OnDisable()
+    {
+        ClearWaves();
+        movingOcean = false;
+        if (Active == this) Active = null;
+    }
+    private static float RandomPositive(Vector2 range, float minimum)
+    {
+        float low = Mathf.Max(minimum, Mathf.Min(range.x, range.y));
+        float high = Mathf.Max(low, Mathf.Max(range.x, range.y));
+        return Random.Range(low, high);
+    }
+    private void ScheduleEvents()
+    {
+        nextOceanTime = Time.time + RandomPositive(oceanInterval, 0.1f);
+        nextWaveTime = Time.time + RandomPositive(waveInterval, 0.1f);
+    }
+    private void Update()
+    {
+        if (!initialized || Time.deltaTime <= 0f) return;
+        if (oceanEvents && ocean != null)
+        {
+            if (movingOcean)
+            {
+                Vector3 position = ocean.transform.position;
+                position.y = Mathf.MoveTowards(position.y, targetHeight, currentOceanSpeed * Time.deltaTime);
+                ocean.transform.position = position;
+                if (Mathf.Abs(position.y - targetHeight) <= 0.001f)
+                {
+                    movingOcean = false;
+                    nextOceanTime = Time.time + RandomPositive(oceanInterval, 0.1f);
+                }
+            }
+            else if (Time.time >= nextOceanTime) BeginOceanMove();
+        }
+        else if (movingOcean)
+        {
+            movingOcean = false;
+            nextOceanTime = Time.time + RandomPositive(oceanInterval, 0.1f);
+        }
+
+        if (wallWaves && wavePrefab != null && Time.time >= nextWaveTime)
+        {
+            if (activeWaves.Count < Mathf.Max(1, maximumActiveWaves)) SpawnWave();
+            nextWaveTime = Time.time + RandomPositive(waveInterval, 0.1f);
+        }
+        for (int i = activeWaves.Count - 1; i >= 0; i--)
+        {
+            MovingWave wave = activeWaves[i];
+            if (wave.surface == null) { activeWaves.RemoveAt(i); continue; }
+            if (wave.remainingDistance <= 0f)
+            {
+                wave.surface.gameObject.SetActive(false);
+                Destroy(wave.surface.gameObject);
+                activeWaves.RemoveAt(i);
+                continue;
+            }
+            float travel = Mathf.Min(wave.remainingDistance, wave.speed * Time.deltaTime);
+            Vector3 position = wave.surface.transform.position + wave.direction * travel;
+            if (wavesFollowOceanHeight) position.y = OceanHeight + wave.height * 0.5f - waveSubmerge;
+            wave.surface.transform.position = position;
+            wave.remainingDistance -= travel;
+            // The final pose stays alive through this frame's contact checks.
+        }
+    }
+    private float OceanHeight => ocean != null ? ocean.transform.position.y : (arenaCenter != null ? arenaCenter.position.y : transform.position.y);
+
+    [ContextMenu("Start Random Ocean Move")]
+    public void BeginOceanMove()
+    {
+        if (!Application.isPlaying || ocean == null) return;
+        float low = Mathf.Min(minimumOceanHeight, maximumOceanHeight);
+        float high = Mathf.Max(minimumOceanHeight, maximumOceanHeight);
+        float current = ocean.transform.position.y;
+        bool rise = Random.value < riseChance;
+        if (current <= low + 0.01f) rise = true;
+        if (current >= high - 0.01f) rise = false;
+        targetHeight = Mathf.Clamp(current + (rise ? 1f : -1f) * RandomPositive(heightChange, 0.01f), low, high);
+        nextOceanTime = Time.time + RandomPositive(oceanInterval, 0.1f);
+        if (Mathf.Abs(targetHeight - current) <= 0.001f) return;
+        currentOceanSpeed = RandomPositive(oceanSpeed, 0.01f);
+        movingOcean = true;
+        WaterAnnouncements.Post(targetHeight > current ? "The water is rising" : "The water is descending", messageSeconds);
+    }
+
+    [ContextMenu("Spawn Random Wave")]
+    public void SpawnWave()
+    {
+        if (!Application.isPlaying || wavePrefab == null || activeWaves.Count >= Mathf.Max(1, maximumActiveWaves)) return;
+        directions.Clear();
+        if (fromNorth) directions.Add(0);
+        if (fromEast) directions.Add(1);
+        if (fromSouth) directions.Add(2);
+        if (fromWest) directions.Add(3);
+        if (directions.Count == 0) return;
+        int choice = directions[Random.Range(0, directions.Count)];
+        string[] labels = { "North", "East", "South", "West" };
+        Transform center = arenaCenter != null ? arenaCenter : transform;
+        Quaternion yaw = Quaternion.Euler(0f, center.eulerAngles.y, 0f);
+        Vector3[] axes = { Vector3.forward, Vector3.right, Vector3.back, Vector3.left };
+        Vector3 outward = yaw * axes[choice];
+        GetWallDimensions(out float width, out float height);
+        Vector3 position = center.position + outward * Mathf.Max(1f, spawnDistance);
+        position.y = OceanHeight + height * 0.5f - waveSubmerge;
+        // Source mesh local XZ is its plane: local Z becomes world up; local Y faces inward.
+        Quaternion rotation = Quaternion.LookRotation(Vector3.up, -outward);
+        WaterHazardSurface surface = Instantiate(wavePrefab, position, rotation);
+        surface.gameObject.SetActive(true);
+        surface.name = "Incoming Water Wave - " + labels[choice];
+        surface.shape = WaterHazardSurface.HazardShape.WaveWall;
+        WaterSurface water = surface.GetComponent<WaterSurface>();
+        if (water != null) water.OceanMode = false;
+        Mesh mesh = surface.GetComponent<MeshFilter>().sharedMesh;
+        if (mesh == null || mesh.bounds.size.x <= 0f || mesh.bounds.size.z <= 0f)
+        {
+            Debug.LogError("Wave prefab needs a flat XZ water mesh on the same object as WaterHazardSurface.", wavePrefab);
+            surface.gameObject.SetActive(false);
+            Destroy(surface.gameObject);
+            return;
+        }
+        surface.transform.localScale = new Vector3(width / mesh.bounds.size.x, 1f, height / mesh.bounds.size.z);
+        surface.ResetPoseHistory();
+        activeWaves.Add(new MovingWave {
+            surface = surface, direction = -outward, speed = RandomPositive(waveSpeed, 0.01f), height = height,
+            remainingDistance = Mathf.Max(1f, spawnDistance) * 2f + Mathf.Max(0f, despawnMargin)
+        });
+        WaterAnnouncements.Post("A wave has spawned to the " + labels[choice], messageSeconds);
+    }
+
+    // Read actual plane-axis lengths, not Renderer.bounds: renderer bounds include wave
+    // padding, and their world-aligned box changes size when the ocean rotates.
+    private void GetWallDimensions(out float width, out float height)
+    {
+        width = Mathf.Max(1f, waveWidth);
+        height = Mathf.Max(1f, waveHeight);
+        if (!matchOceanSize || ocean == null) return;
+        MeshFilter oceanFilter = ocean.GetComponent<MeshFilter>();
+        if (oceanFilter == null || oceanFilter.sharedMesh == null) return;
+        Vector3 size = oceanFilter.sharedMesh.bounds.size;
+        float oceanWidth = ocean.transform.TransformVector(Vector3.right * size.x).magnitude;
+        float oceanLength = ocean.transform.TransformVector(Vector3.forward * size.z).magnitude;
+        if (oceanWidth <= 0f || oceanLength <= 0f) return;
+        width = oceanWidth;
+        height = oceanLength;
+    }
+
+    public void HandlePlayerDeath()
+    {
+        if (resetHazardsOnDeath) ResetHazards();
+    }
+    [ContextMenu("Reset Water Hazards")]
+    public void ResetHazards()
+    {
+        if (!Application.isPlaying || !initialized) return;
+        ClearWaves();
+        if (ocean != null)
+        {
+            // Preserve X/Z because an infinite ocean may have followed the camera since startup.
+            Vector3 position = ocean.transform.position;
+            position.y = startingOceanPosition.y;
+            ocean.transform.position = position;
+            ocean.ResetPoseHistory();
+        }
+        movingOcean = false;
+        ScheduleEvents();
+        WaterAnnouncements.Clear();
+    }
+    private void ClearWaves()
+    {
+        foreach (MovingWave wave in activeWaves)
+        {
+            if (wave.surface == null) continue;
+            wave.surface.gameObject.SetActive(false);
+            Destroy(wave.surface.gameObject);
+        }
+        activeWaves.Clear();
+    }
+    private void OnValidate()
+    {
+        if (minimumOceanHeight > maximumOceanHeight)
+        {
+            float swap = minimumOceanHeight; minimumOceanHeight = maximumOceanHeight; maximumOceanHeight = swap;
+        }
+        spawnDistance = Mathf.Max(1f, spawnDistance);
+        waveWidth = Mathf.Max(1f, waveWidth);
+        waveHeight = Mathf.Max(1f, waveHeight);
+    }
+    private void OnDrawGizmosSelected()
+    {
+        Transform center = arenaCenter != null ? arenaCenter : transform;
+        Quaternion yaw = Quaternion.Euler(0f, center.eulerAngles.y, 0f);
+        Vector3[] axes = { Vector3.forward, Vector3.right, Vector3.back, Vector3.left };
+        bool[] enabledDirections = { fromNorth, fromEast, fromSouth, fromWest };
+        Gizmos.color = Color.cyan;
+        for (int i = 0; i < axes.Length; i++)
+        {
+            if (!enabledDirections[i]) continue;
+            Vector3 offset = yaw * axes[i] * spawnDistance;
+            Gizmos.DrawLine(center.position + offset, center.position - offset);
+            Gizmos.DrawWireSphere(center.position + offset, 2f);
+        }
+    }
+}

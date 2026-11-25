@@ -5,7 +5,7 @@ using UnityEngine.InputSystem;
 [DisallowMultipleComponent]
 public class PlayerMovement : MonoBehaviour
 {
-    public enum MovementMode { Ground, Air, Slide, WallRun, Rail, Grapple }
+    public enum MovementMode { Ground, Air, Slide, WallRun, Rail, Grapple, Ladder }
 
     [Header("References")]
     [SerializeField] private Camera playerCamera;
@@ -63,7 +63,8 @@ public class PlayerMovement : MonoBehaviour
     [SerializeField, Min(1f)] private float grappleRetractSpeed = 25f;
 
     [Header("Respawn")]
-    [SerializeField] private float fallLimit = -30f;
+    [Tooltip("Water deaths return here. Empty uses the player's initial scene position.")]
+    [SerializeField] private Transform respawnPoint;
 
     public MovementMode Mode { get; private set; } = MovementMode.Air;
     public float Speed => Vector3.ProjectOnPlane(velocity, Vector3.up).magnitude;
@@ -98,6 +99,11 @@ public class PlayerMovement : MonoBehaviour
     private bool jumpHeld, jumpPressed, slidePressed, grapplePressed;
     private readonly RaycastHit[] hits = new RaycastHit[32];
     private readonly Collider[] overlaps = new Collider[32];
+    private ClimbableLadder activeLadder;
+    private float ladderCooldown, ladderVerticalSpeed, ladderExitTime;
+    private bool ladderMantling;
+    private Vector3 ladderClimbForward, ladderExitTarget, ladderExitLift;
+    private bool ladderExitLifted;
     private const float SimulationStep = 1f / 120f;
 
     private Vector3 BodyAttachment => transform.position + Vector3.up * controller.height * 0.65f;
@@ -152,7 +158,6 @@ public class PlayerMovement : MonoBehaviour
             Simulate(step);
             jumpPressed = slidePressed = false;
         }
-        if (transform.position.y < fallLimit) Respawn();
         UpdateCamera(dt);
     }
 
@@ -201,6 +206,9 @@ public class PlayerMovement : MonoBehaviour
         grounded = ProbeGround(out RaycastHit ground) && groundIgnoreTime <= 0f &&
                    Vector3.Dot(velocity, ground.normal) <= 1f;
         if (grounded) { wallTime = 0f; wallJumpGrace = 0f; wallExitControlTimer = 0f; }
+
+        ladderCooldown = Mathf.Max(0f, ladderCooldown - dt);
+        if (SimulateLadder(dt)) return;
 
         if (Mode == MovementMode.Grapple &&
             (grapplePoint == null || !grapplePoint.isActiveAndEnabled)) EndGrapple();
@@ -298,6 +306,164 @@ public class PlayerMovement : MonoBehaviour
         velocity = Vector3.ClampMagnitude(velocity, maximumSpeed);
 		
         MoveBody(velocity * dt + (grounded ? Vector3.down * (3f * dt) : Vector3.zero));
+    }
+
+    private bool SimulateLadder(float dt)
+    {
+        // Grappling can take over immediately, including when E is pressed on a ladder.
+        if (grapplePoint != null)
+        {
+            activeLadder = null;
+            ladderMantling = false;
+            ladderVerticalSpeed = 0f;
+            return false;
+        }
+        if (activeLadder != null && (!activeLadder.isActiveAndEnabled || Cursor.lockState != CursorLockMode.Locked))
+            LeaveLadder(false);
+        if (activeLadder != null && !ladderMantling && !activeLadder.Touches(controller))
+        {
+            // Give a top exit a chance before dropping attachment at the trigger's upper edge.
+            if (moveInput.y <= 0.1f || !TryBeginLadderExit()) LeaveLadder(false);
+        }
+
+        if (activeLadder == null)
+        {
+            if (ladderCooldown > 0f || Mathf.Abs(moveInput.y) < 0.1f || jumpPressed || (crouched && !CanStand())) return false;
+            float nearest = float.PositiveInfinity;
+            foreach (ClimbableLadder candidate in ClimbableLadder.Active)
+            {
+                if (candidate == null || !candidate.isActiveAndEnabled || !candidate.Touches(controller)) continue;
+                float distance = (candidate.transform.position - controller.bounds.center).sqrMagnitude;
+                if (distance >= nearest) continue;
+                activeLadder = candidate;
+                nearest = distance;
+            }
+            if (activeLadder == null) return false;
+            rail = null;
+            sliding = false;
+            SetCrouched(false);
+            velocity = Vector3.zero;
+            ladderVerticalSpeed = ladderExitTime = 0f;
+            ladderMantling = false;
+            // Remember the direction the player approached from, independent of trigger rotation.
+            ladderClimbForward = Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized;
+            wallTime = wallJumpGrace = wallExitControlTimer = 0f;
+        }
+
+        Mode = MovementMode.Ladder;
+        grounded = false;
+        if (jumpPressed)
+        {
+            LeaveLadder(true);
+            return false;
+        }
+        if (ladderMantling)
+        {
+            ladderExitTime += dt;
+            // Clear the edge vertically before moving onto the platform.
+            if (!ladderExitLifted && (transform.position - ladderExitLift).sqrMagnitude <= 0.0004f)
+                ladderExitLifted = true;
+            Vector3 target = ladderExitLifted ? ladderExitTarget : ladderExitLift;
+            Vector3 step = Vector3.MoveTowards(transform.position, target, activeLadder.topExitSpeed * dt) - transform.position;
+            MoveBody(step);
+            if ((transform.position - ladderExitTarget).sqrMagnitude < 0.0025f || ladderExitTime > 2f)
+            {
+                LeaveLadder(false);
+                ladderCooldown = 1f; // Allow ordinary W movement away from the trigger after the exit.
+            }
+            return true;
+        }
+
+        ladderVerticalSpeed = Mathf.MoveTowards(ladderVerticalSpeed, moveInput.y * activeLadder.climbSpeed,
+                                                activeLadder.acceleration * dt);
+        // Climbing never snaps or pulls the player toward a ladder centerline.
+        // Preserve horizontal position and let the CharacterController resolve real geometry.
+        velocity = Vector3.up * ladderVerticalSpeed;
+        MoveBody(velocity * dt);
+
+        if (moveInput.y > 0.1f) TryBeginLadderExit();
+        else if (moveInput.y < -0.1f && (controller.collisionFlags & CollisionFlags.Below) != 0)
+            LeaveLadder(false);
+        return true;
+    }
+
+    private bool TryBeginLadderExit()
+    {
+        if (activeLadder == null || ladderMantling) return false;
+        float feetOffset = controller.bounds.min.y - transform.position.y;
+        float clearance = Mathf.Max(activeLadder.topClearance, controller.skinWidth + 0.03f);
+        if (activeLadder.automaticTopExit && activeLadder.topExitPoint != null)
+        {
+            Vector3 target = activeLadder.topExitPoint.position + Vector3.up * clearance;
+            if (target.y - transform.position.y <= 0.45f && target.y - transform.position.y >= -0.6f &&
+                TrySetLadderExit(target)) return true;
+        }
+        if (!activeLadder.detectTopLedge) return false;
+        Vector3 forward = ladderClimbForward.sqrMagnitude > 0.1f ? ladderClimbForward : transform.forward;
+        Vector3 feet = transform.position + Vector3.up * feetOffset;
+        // Try near/far support points, since platform edges do not all have the same thickness.
+        for (int i = 0; i < 3; i++)
+        {
+            float distance = controller.radius + 0.3f + i * 0.5f;
+            float searchHeight = standingHeight + 0.5f;
+            Vector3 origin = feet + forward * distance + Vector3.up * searchHeight;
+            if (!Cast(origin, 0f, Vector3.down, searchHeight + 0.6f, environmentMask, out RaycastHit support)) continue;
+            if (support.normal.y < Mathf.Cos(controller.slopeLimit * Mathf.Deg2Rad)) continue;
+            float rise = support.point.y - feet.y;
+            if (rise > 0.4f || rise < -0.5f) continue;
+            Vector3 target = support.point + Vector3.up * (clearance - feetOffset);
+            if (TrySetLadderExit(target)) return true;
+        }
+        return false;
+    }
+
+    private bool TrySetLadderExit(Vector3 target)
+    {
+        Vector3 lift = transform.position;
+        lift.y = Mathf.Max(lift.y, target.y);
+        // Check both segments, so automatic exit never intentionally moves through the wall or a ceiling.
+        if (!LadderExitPathClear(transform.position, lift) || !LadderExitPathClear(lift, target)) return false;
+        ladderExitLift = lift;
+        ladderExitTarget = target;
+        ladderExitLifted = false;
+        ladderExitTime = 0f;
+        ladderMantling = true;
+        ladderVerticalSpeed = 0f;
+        velocity = Vector3.zero;
+        return true;
+    }
+
+    private bool LadderExitPathClear(Vector3 from, Vector3 to)
+    {
+        int steps = Mathf.Max(1, Mathf.CeilToInt(Vector3.Distance(from, to) / 0.15f));
+        float radius = Mathf.Max(0.05f, controller.radius - controller.skinWidth - 0.015f);
+        float halfAxis = Mathf.Max(0f, standingHeight * 0.5f - radius);
+        for (int step = 0; step <= steps; step++)
+        {
+            Vector3 center = Vector3.Lerp(from, to, step / (float)steps) + standingCenter;
+            int count = Physics.OverlapCapsuleNonAlloc(center - Vector3.up * halfAxis, center + Vector3.up * halfAxis,
+                radius, overlaps, environmentMask, QueryTriggerInteraction.Ignore);
+            if (count >= overlaps.Length) return false;
+            for (int i = 0; i < count; i++)
+                if (!overlaps[i].transform.IsChildOf(transform)) return false;
+        }
+        return true;
+    }
+
+    private void LeaveLadder(bool jump)
+    {
+        Vector3 outward = ladderClimbForward.sqrMagnitude > 0.1f ? -ladderClimbForward :
+                          (activeLadder != null ? activeLadder.Outward : -transform.forward);
+        float awaySpeed = activeLadder != null ? activeLadder.jumpAwaySpeed : 6f;
+        float upSpeed = activeLadder != null ? activeLadder.jumpUpSpeed : 7f;
+        activeLadder = null;
+        ladderMantling = false;
+        ladderVerticalSpeed = ladderExitTime = 0f;
+        ladderCooldown = 0.4f;
+        wallCooldown = railCooldown = 0.4f;
+        Mode = MovementMode.Air;
+        velocity = jump ? outward * awaySpeed + Vector3.up * upSpeed : Vector3.zero;
+        if (jump) groundIgnoreTime = 0.15f;
     }
 
     private void Accelerate(Vector3 direction, float desiredSpeed, float acceleration, float dt)
@@ -612,50 +778,34 @@ public class PlayerMovement : MonoBehaviour
         }
     }
 
-/*    public void Respawn()
+    public void Respawn()
     {
         EndGrapple();
+        activeLadder = null;
+        ladderMantling = false;
+        ladderVerticalSpeed = ladderExitTime = 0f;
+        ladderCooldown = 0.4f;
         rail = null;
-        sliding = false;
-
+        aimPoint = null;
+        sliding = grounded = false;
+        Mode = MovementMode.Air;
         controller.enabled = false;
         SetCrouched(false);
-        transform.SetPositionAndRotation(spawnPosition, spawnRotation);
+        Vector3 position = respawnPoint != null ? respawnPoint.position : spawnPosition;
+        Quaternion rotation = respawnPoint != null ? respawnPoint.rotation : spawnRotation;
+        transform.SetPositionAndRotation(position, rotation);
         controller.enabled = true;
         velocity = Vector3.zero;
+        moveInput = Vector2.zero;
+        jumpHeld = jumpPressed = slidePressed = grapplePressed = false;
         pitch = cameraRoll = wallTime = wallCooldown = groundIgnoreTime = wallJumpGrace = 0f;
-        wallExitControlTimer = 0f;
+        wallExitControlTimer = slideTime = railDistance = railSpeed = wallTravelSpeed = 0f;
+        wallTravelDirection = wallNormal = Vector3.zero;
+        wallSide = 0;
         railCooldown = 0.3f;
         playerCamera.transform.localPosition = cameraStartLocal;
         playerCamera.transform.localRotation = Quaternion.identity;
-    }
-*/
-    public void Respawn()
-    {
-    EndGrapple();
-    rail = null;
-    sliding = false;
-
-    controller.enabled = false;
-    SetCrouched(false);
-
-    // Check if a checkpoint has been reached; otherwise fall back to original start transform
-    if (CheckpointManager.Instance != null && CheckpointManager.Instance.TryGetCheckpoint(out Vector3 cpPos, out Quaternion cpRot))
-    {
-        transform.SetPositionAndRotation(cpPos, cpRot);
-    }
-    else
-    {
-        transform.SetPositionAndRotation(spawnPosition, spawnRotation);
-    }
-
-    controller.enabled = true;
-    velocity = Vector3.zero;
-    pitch = cameraRoll = wallTime = wallCooldown = groundIgnoreTime = wallJumpGrace = 0f;
-    wallExitControlTimer = 0f;
-    railCooldown = 0.3f;
-    playerCamera.transform.localPosition = cameraStartLocal;
-    playerCamera.transform.localRotation = Quaternion.identity;
+        GetComponent<WaterContactRespawn>()?.ResetContactHistory();
     }
 
     private void OnApplicationFocus(bool hasFocus)
@@ -666,6 +816,9 @@ public class PlayerMovement : MonoBehaviour
     private void OnDisable()
     {
         EndGrapple();
+        activeLadder = null;
+        ladderMantling = false;
+        ladderVerticalSpeed = 0f;
         rail = null;
         sliding = false;
         if (controller != null && crouched && CanStand()) SetCrouched(false);
