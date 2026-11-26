@@ -38,6 +38,8 @@ public class WaterHazardSurface : MonoBehaviour
     private float waveSpeed, waveFadeStart, waveFadeEnd, maximumAmplitude;
     private int cacheFrame = -1;
     private Camera waterCamera;
+    private WaveCoverMask coverMask;
+    public float MaximumWaveDisplacement { get { RefreshMaterial(); return maximumAmplitude; } }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void ClearRegistry() { Active.Clear(); }
@@ -139,10 +141,54 @@ public class WaterHazardSurface : MonoBehaviour
             float signedDistance = coordinates.y - SurfaceHeight(coordinates, pose, time);
             if (shape == HazardShape.WaveWall)
             {
-                if (Mathf.Abs(signedDistance) <= reach + wallThickness * 0.5f) return true;
+                if (Mathf.Abs(signedDistance) <= reach + wallThickness * 0.5f &&
+                    ExposedWaveTouchesSphere(center, radius, pose, time)) return true;
             }
             else if (signedDistance <= reach && signedDistance >= -oceanDepth - reach) return true;
         }
         return false;
     }
+    private bool ExposedWaveTouchesSphere(Vector3 center, float radius, Pose pose, float time)
+    {
+        if (coverMask == null) coverMask = GetComponent<WaveCoverMask>();
+        if (coverMask == null || !coverMask.Ready) return true;
+        float reach = Mathf.Max(0.01f, radius) + Mathf.Max(0f, contactPadding);
+        // Sample a disk across the sphere silhouette, not only its center.
+        // This catches shoulders/head exposed over partial cover. Smaller cover
+        // cells improve the accuracy of the sampled silhouette and visual cutout.
+        float spacing = Mathf.Max(0.03f, Mathf.Min(coverMask.CellSize.x, coverMask.CellSize.y) * 0.5f);
+        int rings = Mathf.Clamp(Mathf.CeilToInt(reach / spacing), 2, 12);
+        if (ExposedWavePoint(center, reach, pose, time)) return true;
+        for (int ring = 1; ring <= rings; ring++)
+        {
+            float planeRadius = reach * ring / rings;
+            float normalReach = Mathf.Sqrt(Mathf.Max(0f, reach * reach - planeRadius * planeRadius));
+            int spokes = Mathf.Clamp(Mathf.CeilToInt(2f * Mathf.PI * planeRadius / spacing), 8, 64);
+            for (int spoke = 0; spoke < spokes; spoke++)
+            {
+                float angle = spoke * (2f * Mathf.PI / spokes);
+                Vector3 point = center + pose.Right * (Mathf.Cos(angle) * planeRadius)
+                                       + pose.Forward * (Mathf.Sin(angle) * planeRadius);
+                if (ExposedWavePoint(point, normalReach, pose, time)) return true;
+            }
+        }
+        return false;
+    }
+    private bool ExposedWavePoint(Vector3 point, float normalReach, Pose pose, float time)
+    {
+        Vector3 local = pose.worldToLocal.MultiplyPoint3x4(point);
+        float amplitudeReach = maximumAmplitude;
+        if (local.x < localBounds.min.x - amplitudeReach / pose.scale.x ||
+            local.x > localBounds.max.x + amplitudeReach / pose.scale.x ||
+            local.z < localBounds.min.z - amplitudeReach / pose.scale.z ||
+            local.z > localBounds.max.z + amplitudeReach / pose.scale.z) return false;
+        Vector3 coordinates = Coordinates(point, pose);
+        float signedDistance = coordinates.y - SurfaceHeight(coordinates, pose, time);
+        if (Mathf.Abs(signedDistance) > normalReach + wallThickness * 0.5f) return false;
+        Vector3 onWater = point - pose.Up * signedDistance;
+        // The collider slab has thickness: a player behind a thin wall must
+        // also be sheltered BEFORE the visible wave plane crosses that wall.
+        return coverMask.IsWaterVisible(onWater) && coverMask.IsWaterVisible(point);
+    }
+
 }

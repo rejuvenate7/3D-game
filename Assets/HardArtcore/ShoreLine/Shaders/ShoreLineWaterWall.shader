@@ -65,6 +65,14 @@ Shader "HardArtcore/ShoreLine Water Wall"
         _ReflectionStrength ("Reflection Strength", Range(0, 1)) = 0.5
         [Toggle(_HAW_RECEIVE_SHADOWS)] _ReceiveShadowsEnabled ("Receive Shadows", Float) = 0
 
+        [HideInInspector] _WaveCoverEnabled ("Wave Cover Enabled", Float) = 0
+        [HideInInspector][NoScaleOffset] _WaveCoverDepth ("Wave Obstacle Depths", 2D) = "white" {}
+        [HideInInspector] _WaveCoverOrigin ("Cover Origin", Vector) = (0,0,0,0)
+        [HideInInspector] _WaveCoverU ("Cover U", Vector) = (1,0,0,1)
+        [HideInInspector] _WaveCoverV ("Cover V", Vector) = (0,1,0,1)
+        [HideInInspector] _WaveCoverDirection ("Cover Direction", Vector) = (0,0,1,0)
+        [HideInInspector] _WaveCoverRecovery ("Cover Recovery", Vector) = (4,1,0,0)
+        _WaveCoverEdgeFoam ("Cover Edge Foam", Range(0,1)) = 0.6
         [HideInInspector] _QualityTier ("Quality Tier", Float) = 1
     }
 
@@ -88,7 +96,7 @@ Shader "HardArtcore/ShoreLine Water Wall"
             // Ocean fragments behind this wall fail their normal LEqual depth test.
             ZWrite On
             ZTest LEqual
-            Cull Back
+            Cull Off
 
             HLSLPROGRAM
             #pragma target 3.0
@@ -124,6 +132,7 @@ Shader "HardArtcore/ShoreLine Water Wall"
             // Transparent: sample the shadow map directly, never the screen-space shadow texture (which holds opaque depth).
             #define _SURFACE_TYPE_TRANSPARENT 1
 
+            #define HAW_WAVE_COVER 1
             #include "Includes/HAW_WaterForward.hlsl"
             ENDHLSL
         }

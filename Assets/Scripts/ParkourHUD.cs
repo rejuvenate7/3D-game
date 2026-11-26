@@ -5,7 +5,15 @@ public class ParkourHUD : MonoBehaviour
 {
     private PlayerMovement player;
     private GUIStyle announcementStyle;
-    private void Awake() { player = GetComponent<PlayerMovement>(); }
+    private GUIStyle runStyle;
+    private PlayerHealth health;
+    private RunTimer timer;
+    private void Awake()
+    {
+        player = GetComponent<PlayerMovement>();
+        health = GetComponent<PlayerHealth>();
+        timer = GetComponent<RunTimer>();
+    }
     private void OnGUI()
     {
         if (player == null || !player.isActiveAndEnabled) return;
@@ -20,6 +28,7 @@ public class ParkourHUD : MonoBehaviour
         GUI.Label(new Rect(20f, 58f, 520f, 25f), "E attach | E / Space release | WASD swing | Esc cursor");
         GUI.color = previous;
         DrawWaterAnnouncements();
+        DrawRunStatus();
     }
     private void DrawWaterAnnouncements()
     {
@@ -34,7 +43,7 @@ public class ParkourHUD : MonoBehaviour
         var messages = WaterAnnouncements.Messages;
         Color original = GUI.color;
         float width = Mathf.Min(Screen.width - 24f, 1000f);
-        float y = Mathf.Max(100f, Screen.height * 0.14f);
+        float y = Mathf.Max(245f, Screen.height * 0.14f);
         for (int i = 0; i < messages.Count; i++)
         {
             string text = messages[i].text;
@@ -50,5 +59,37 @@ public class ParkourHUD : MonoBehaviour
             y += height;
         }
         GUI.color = original;
+    }
+    private void DrawRunStatus()
+    {
+        if (health == null) health = GetComponent<PlayerHealth>();
+        if (timer == null) timer = GetComponent<RunTimer>();
+        if (runStyle == null)
+            runStyle = new GUIStyle(GUI.skin.label) { fontSize = 20, fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter, wordWrap = true };
+        Color previous = GUI.color;
+        float width = Mathf.Min(330f, Screen.width - 20f);
+        // Below the original controls panel, so narrow Game views do not overlap it.
+        Rect panel = new Rect(10f, 92f, width, timer != null && timer.HasFinishedRun ? 142f : 115f);
+        GUI.color = Color.white;
+        GUI.Box(panel, "");
+        string elapsed = timer != null ? RunTimer.Format(timer.ElapsedSeconds) : "00:00.00";
+        runStyle.normal.textColor = Color.white;
+        GUI.Label(new Rect(panel.x + 5f, panel.y + 4f, width - 10f, 30f), "Time  " + elapsed, runStyle);
+        string state = timer != null && timer.IsRunning ? "Run in progress" : "Leave the spawn area to start";
+        GUI.Label(new Rect(panel.x + 5f, panel.y + 35f, width - 10f, 22f), state);
+        if (health != null)
+        {
+            GUI.Label(new Rect(panel.x + 5f, panel.y + 59f, width - 10f, 22f),
+                "Health: " + health.currentHealth.ToString("0.#") + " / " + health.totalHealth.ToString("0.#"));
+            GUI.color = new Color(0.15f, 0.15f, 0.15f, 1f);
+            GUI.DrawTexture(new Rect(panel.x + 8f, panel.y + 84f, width - 16f, 10f), Texture2D.whiteTexture);
+            GUI.color = Color.Lerp(Color.red, Color.green, health.Fraction);
+            GUI.DrawTexture(new Rect(panel.x + 8f, panel.y + 84f, (width - 16f) * health.Fraction, 10f), Texture2D.whiteTexture);
+        }
+        GUI.color = Color.white;
+        if (timer != null && timer.HasFinishedRun)
+            GUI.Label(new Rect(panel.x + 5f, panel.y + 108f, width - 10f, 24f), "Last finish: " + RunTimer.Format(timer.LastFinishedSeconds));
+        GUI.color = previous;
     }
 }

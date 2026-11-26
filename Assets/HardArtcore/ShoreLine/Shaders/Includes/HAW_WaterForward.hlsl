@@ -12,6 +12,10 @@
 #include "HAW_Refraction.hlsl"
 #include "HAW_Caustics.hlsl"
 #include "HAW_SurfaceEffects.hlsl"
+#if defined(HAW_WAVE_COVER)
+#include "HAW_WaveCover.hlsl"
+float _WaveCoverEdgeFoam;
+#endif
 
 // Rotation support for planar water meshes whose local surface is XZ.
 // Keep the original world-space mapping for unrotated oceans.
@@ -126,6 +130,12 @@ half4 WaterFrag(Varyings input) : SV_Target
 {
     UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
 
+#if defined(HAW_WAVE_COVER)
+    float cover = HAW_WaveCoverage(input.positionWS);
+    // Discard BEFORE depth writes, refraction, and lighting. Merely making alpha
+    // zero would still let this ZWrite-On wall hide the ocean through dry gaps.
+    clip(cover - 0.5);
+#endif
     float2 screenUV = input.screenPos.xy / input.screenPos.w;
     float rawDepth = SampleSceneDepth(screenUV);
     float3 sceneWS = HAW_ReconstructWorldPos(screenUV, rawDepth);
@@ -186,6 +196,11 @@ half4 WaterFrag(Varyings input) : SV_Target
         _ShoreWaveWidth, _ShoreWaveRange, _Time.y));
 #endif
     foam = max(foam, (half)saturate(effects.a));
+#if defined(HAW_WAVE_COVER)
+    // Bilinear cutout boundaries give a continuous contour; foam softens its
+    // appearance without reintroducing water/depth writes in the protected area.
+    foam = max(foam, (half)((1.0 - smoothstep(0.5, 0.95, cover)) * _WaveCoverEdgeFoam));
+#endif
     foam *= _FoamColor.a;
     color = lerp(color, HAW_StylizedDiffuse(_FoamColor.rgb, normalWS, mainLight) * 1.6, foam);
     alpha = lerp(alpha, 1.0, foam);

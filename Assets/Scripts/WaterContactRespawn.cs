@@ -13,6 +13,7 @@ public class WaterContactRespawn : MonoBehaviour
     private Vector3 previousBottom, previousTop;
     private float previousRadius, ignoreUntil;
     private bool hasPrevious;
+    private bool warnedMissingManager;
 
     private void Awake() { player = GetComponent<PlayerMovement>(); controller = GetComponent<CharacterController>(); }
     private void OnEnable() { hasPrevious = false; }
@@ -30,6 +31,11 @@ public class WaterContactRespawn : MonoBehaviour
 
     // Call after any external, non-water teleport to avoid sweeping across the teleport path.
     public void ResetContactHistory() { hasPrevious = false; }
+    public void GrantRespawnGrace(float seconds)
+    {
+        hasPrevious = false;
+        ignoreUntil = Mathf.Max(ignoreUntil, Time.time + Mathf.Max(0f, seconds));
+    }
 
     private void LateUpdate()
     {
@@ -58,8 +64,17 @@ public class WaterContactRespawn : MonoBehaviour
                     if (!surface.TouchesCapsule(Vector3.Lerp(previousBottom, bottom, t), Vector3.Lerp(previousTop, top, t),
                         Mathf.Lerp(previousRadius, radius, t), pose, time)) continue;
                     ignoreUntil = Time.time + Mathf.Max(0f, respawnGraceSeconds);
-                    WaterEventDirector.Active?.HandlePlayerDeath();
-                    player.Respawn();
+                    bool handled = CheckpointManager.Instance != null && CheckpointManager.Instance.HandleWaterDeath(player);
+                    if (!handled)
+                    {
+                        if (!warnedMissingManager)
+                        {
+                            warnedMissingManager = true;
+                            Debug.LogError("Water contact works, but an active configured CheckpointManager is needed for checkpoint/health/timer rules.", this);
+                        }
+                        WaterEventDirector.Active?.HandlePlayerDeath();
+                        player.Respawn();
+                    }
                     hasPrevious = false;
                     return;
                 }

@@ -15,6 +15,10 @@ public class WaterEventDirector : MonoBehaviour
     [Tooltip("Center of the play area. Marker +Z is North; +X is East. Keep it upright with scale 1.")]
     public Transform arenaCenter;
 
+    [Header("Run activation")]
+    [Tooltip("Keep spawn calm until CheckpointManager's player timer is running. Restart/finish clears waves and restores the starting ocean height. Normal water ripples remain animated.")]
+    public bool onlyDuringRun = true;
+
     [Header("Random ocean events (world units / seconds)")]
     public bool oceanEvents = true;
     [Tooltip("Random wait AFTER each completed water move.")]
@@ -44,6 +48,18 @@ public class WaterEventDirector : MonoBehaviour
     [Tooltip("Move active walls vertically with the rising/descending ocean.")]
     public bool wavesFollowOceanHeight = true;
 
+    [Header("Automatic wave cover (solid colliders, no layers)")]
+    public bool automaticWaveCover = true;
+    [Tooltip("Target world-space size of one obstacle sample. Smaller = finer silhouettes, more work at spawn.")]
+    [Min(0.05f)] public float coverCellSize = 0.25f;
+    [Tooltip("Maximum ray samples per wave. Large waves automatically use coarser cells to fit this budget.")]
+    [Range(1024, 1048576)] public int maximumCoverCells = 131072;
+
+    [Tooltip("Distance beyond an obstacle's far face over which its hole closes. Smaller = faster refill. World metres, not seconds.")]
+    [Min(0f)] public float coverRefillDistance = 4f;
+    [Tooltip("Final part of the refill distance used to soften the returning water. Clamped to Refill Distance.")]
+    [Min(0f)] public float coverRefillSoftness = 1f;
+
     [Header("Respawn and HUD")]
     [Tooltip("Reset the ocean to its starting height, clear waves and restart the random timers on death.")]
     public bool resetHazardsOnDeath = true;
@@ -60,6 +76,9 @@ public class WaterEventDirector : MonoBehaviour
     private Vector3 startingOceanPosition;
     private float targetHeight, currentOceanSpeed, nextOceanTime, nextWaveTime;
     private bool movingOcean, initialized;
+    private bool eventsWereAllowed, idlePrepared;
+    private bool EventsAllowed => !onlyDuringRun ||
+        (CheckpointManager.Instance != null && CheckpointManager.Instance.IsRunActive);
 
     private void Awake()
     {
@@ -74,7 +93,11 @@ public class WaterEventDirector : MonoBehaviour
     private void OnEnable()
     {
         if (Active == null) Active = this;
-        if (initialized) ScheduleEvents();
+        if (initialized)
+        {
+            eventsWereAllowed = idlePrepared = false;
+            ScheduleEvents();
+        }
     }
     private void Start()
     {
@@ -112,6 +135,22 @@ public class WaterEventDirector : MonoBehaviour
     private void Update()
     {
         if (!initialized || Time.deltaTime <= 0f) return;
+        if (!EventsAllowed)
+        {
+            // Do this once on entering the hub, not every frame (which would
+            // repeatedly clear HUD messages or reset random interval timers).
+            if (!idlePrepared) ResetHazards();
+            eventsWereAllowed = false;
+            return;
+        }
+        if (!eventsWereAllowed)
+        {
+            eventsWereAllowed = true;
+            idlePrepared = false;
+            // Random waits begin at RUN START, not scene load. Waiting in the
+            // hub for minutes cannot cause an immediate wave on departure.
+            ScheduleEvents();
+        }
         if (oceanEvents && ocean != null)
         {
             if (movingOcean)
@@ -162,7 +201,7 @@ public class WaterEventDirector : MonoBehaviour
     [ContextMenu("Start Random Ocean Move")]
     public void BeginOceanMove()
     {
-        if (!Application.isPlaying || ocean == null) return;
+        if (!Application.isPlaying || !initialized || !EventsAllowed || ocean == null) return;
         float low = Mathf.Min(minimumOceanHeight, maximumOceanHeight);
         float high = Mathf.Max(minimumOceanHeight, maximumOceanHeight);
         float current = ocean.transform.position.y;
@@ -180,7 +219,7 @@ public class WaterEventDirector : MonoBehaviour
     [ContextMenu("Spawn Random Wave")]
     public void SpawnWave()
     {
-        if (!Application.isPlaying || wavePrefab == null || activeWaves.Count >= Mathf.Max(1, maximumActiveWaves)) return;
+        if (!Application.isPlaying || !initialized || !EventsAllowed || wavePrefab == null || activeWaves.Count >= Mathf.Max(1, maximumActiveWaves)) return;
         directions.Clear();
         if (fromNorth) directions.Add(0);
         if (fromEast) directions.Add(1);
@@ -213,6 +252,25 @@ public class WaterEventDirector : MonoBehaviour
             return;
         }
         surface.transform.localScale = new Vector3(width / mesh.bounds.size.x, 1f, height / mesh.bounds.size.z);
+        if (automaticWaveCover)
+        {
+            WaveCoverMask cover = surface.GetComponent<WaveCoverMask>();
+            if (cover == null) cover = surface.gameObject.AddComponent<WaveCoverMask>();
+            float lowerOffset = 0f, upperOffset = 0f;
+            if (wavesFollowOceanHeight && ocean != null)
+            {
+                lowerOffset = Mathf.Min(minimumOceanHeight, maximumOceanHeight) - OceanHeight;
+                upperOffset = Mathf.Max(minimumOceanHeight, maximumOceanHeight) - OceanHeight;
+            }
+            if (!cover.Initialize(surface, Mathf.Max(1f, spawnDistance) * 2f + Mathf.Max(0f, despawnMargin),
+                coverCellSize, maximumCoverCells, lowerOffset, upperOffset, coverRefillDistance, coverRefillSoftness))
+            {
+                Debug.LogError("Wave was cancelled because its cover mask could not initialize. See the preceding error.", this);
+                surface.gameObject.SetActive(false);
+                Destroy(surface.gameObject);
+                return;
+            }
+        }
         surface.ResetPoseHistory();
         activeWaves.Add(new MovingWave {
             surface = surface, direction = -outward, speed = RandomPositive(waveSpeed, 0.01f), height = height,
@@ -256,6 +314,8 @@ public class WaterEventDirector : MonoBehaviour
             ocean.ResetPoseHistory();
         }
         movingOcean = false;
+        eventsWereAllowed = EventsAllowed;
+        idlePrepared = !eventsWereAllowed;
         ScheduleEvents();
         WaterAnnouncements.Clear();
     }

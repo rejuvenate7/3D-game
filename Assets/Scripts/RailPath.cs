@@ -86,15 +86,19 @@ public class RailPath : MonoBehaviour
     [ContextMenu("Rebuild Rail Geometry")]
     public void RebuildGeometry()
     {
+        // Validate before changing any existing geometry.
+        if (points == null || points.Length < 2) return;
+        bool hasSegment = false;
+        for (int i = 1; i < points.Length; i++)
+            if ((points[i] - points[i - 1]).sqrMagnitude > 0.000001f) hasSegment = true;
+        if (!hasSegment) return;
         Transform old = transform.Find("__RailGeometry");
-        if (old != null)
-        {
-            old.gameObject.SetActive(false);
-            if (Application.isPlaying) Destroy(old.gameObject);
-            else DestroyImmediate(old.gameObject);
-        }
-        GameObject root = new GameObject("__RailGeometry");
+        GameObject root = new GameObject("__RailGeometry_New");
         root.transform.SetParent(transform, false);
+#if UNITY_EDITOR
+        if (!Application.isPlaying)
+            UnityEditor.Undo.RegisterCreatedObjectUndo(root, "Build visual rail");
+#endif
         if (points == null) return;
         for (int i = 1; i < points.Length; i++)
         {
@@ -102,6 +106,10 @@ public class RailPath : MonoBehaviour
             float length = delta.magnitude;
             if (length < 0.001f) continue;
             GameObject segment = GameObject.CreatePrimitive(PrimitiveType.Cube);
+#if UNITY_EDITOR
+            if (!Application.isPlaying)
+                UnityEditor.Undo.RegisterCreatedObjectUndo(segment, "Build rail segment");
+#endif
             segment.name = "Rail segment " + i;
             segment.layer = gameObject.layer;
             segment.transform.SetParent(root.transform, false);
@@ -112,6 +120,33 @@ public class RailPath : MonoBehaviour
             segment.transform.localScale = new Vector3(width, thickness, length + 0.02f);
             if (railMaterial != null) segment.GetComponent<Renderer>().sharedMaterial = railMaterial;
         }
+        if (old != null)
+        {
+#if UNITY_EDITOR
+            if (!Application.isPlaying)
+            {
+                UnityEditor.Undo.RecordObject(old.gameObject, "Keep previous rail geometry");
+                old.name = "__RailGeometry_Backup_" + System.DateTime.Now.ToString("HHmmssfff");
+                old.gameObject.SetActive(false);
+                UnityEditor.PrefabUtility.RecordPrefabInstancePropertyModifications(old.gameObject);
+            }
+            else
+#endif
+            {
+                old.gameObject.SetActive(false);
+                Destroy(old.gameObject);
+            }
+        }
+        root.name = "__RailGeometry";
+#if UNITY_EDITOR
+        if (!Application.isPlaying)
+        {
+            UnityEditor.EditorUtility.SetDirty(this);
+            if (gameObject.scene.IsValid())
+                UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(gameObject.scene);
+        }
+#endif
+
     }
 
     private void OnDrawGizmos()

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -5,7 +6,7 @@ using UnityEngine.InputSystem;
 [DisallowMultipleComponent]
 public class PlayerMovement : MonoBehaviour
 {
-    public enum MovementMode { Ground, Air, Slide, WallRun, Rail, Grapple, Ladder }
+    public enum MovementMode { Ground, Air, Slide, WallRun, Rail, Grapple, Ladder, FreeFly }
 
     [Header("References")]
     [SerializeField] private Camera playerCamera;
@@ -20,6 +21,14 @@ public class PlayerMovement : MonoBehaviour
     [SerializeField, Min(1f)] private float groundAcceleration = 65f;
     [SerializeField, Min(0f)] private float groundFriction = 8f;
     [SerializeField, Min(0f)] private float airAcceleration = 12f;
+
+    [Header("Free fly cheat")]
+    [SerializeField] private bool enableFreeFlyCheat = true;
+    [SerializeField, Min(0.1f)] private float freeFlySpeed = 15f;
+    [SerializeField, Min(1f)] private float freeFlyBoostMultiplier = 3f;
+    public bool IsFreeFlying { get; private set; }
+    private Vector3 freeFlyEntryPosition;
+    private bool freeFlyEntryCrouched;
 
     [Header("Look")]
     [SerializeField, Min(0f)] private float mouseSensitivity = 0.1f;
@@ -62,6 +71,20 @@ public class PlayerMovement : MonoBehaviour
     [Tooltip("auto pull speed until the shorter target length is reached.")]
     [SerializeField, Min(1f)] private float grappleRetractSpeed = 25f;
 
+    [Header("Ladder top exit")]
+    [Tooltip("Start looking for a landing this far before reaching the End Point, in metres along the ladder.")]
+    [SerializeField, Min(0.02f)] private float ladderExitEarlyDistance = 0.45f;
+    [Tooltip("Also try exiting when a ledge blocks climbing within this distance of the top.")]
+    [SerializeField, Min(0.05f)] private float ladderExitBlockedTopDistance = 1.1f;
+    [Tooltip("Extra horizontal search distance beyond the ladder's Exit Reach.")]
+    [SerializeField, Min(0f)] private float ladderExitExtraReach = 0.75f;
+    [Tooltip("Extra allowed floor height above the ladder's Maximum Exit Rise.")]
+    [SerializeField, Min(0f)] private float ladderExitExtraRise = 0.4f;
+    [Tooltip("Allowed landing drop below the End Point.")]
+    [SerializeField, Min(0.1f)] private float ladderExitMaximumDrop = 1.5f;
+    [Tooltip("Try lifting this much extra above the landing to clear a lip/parapet. Every segment is collision checked.")]
+    [SerializeField, Min(0f)] private float ladderExitObstacleClearance = 1.2f;
+
     [Header("Respawn")]
     [Tooltip("Water deaths return here. Empty uses the player's initial scene position.")]
     [SerializeField] private Transform respawnPoint;
@@ -82,6 +105,9 @@ public class PlayerMovement : MonoBehaviour
     private float standingHeight;
     private Vector3 standingCenter;
     private bool crouched, sliding, grounded;
+    // A tap during a wall run (or its following airborne phase) survives until
+    // the next landing. It does not force a crouch that would interrupt wall running.
+    private bool wallSlideEligible, slideOnLandingQueued;
     private float slideTime, wallTime;
     private float wallCooldown, railCooldown, groundIgnoreTime, wallJumpGrace;
     private Vector3 wallNormal;
@@ -99,11 +125,18 @@ public class PlayerMovement : MonoBehaviour
     private bool jumpHeld, jumpPressed, slidePressed, grapplePressed;
     private readonly RaycastHit[] hits = new RaycastHit[32];
     private readonly Collider[] overlaps = new Collider[32];
+    private enum LadderPhase { None, Climb, Lift, Across, Lower }
+    private struct LadderCollisionPair { public Collider collider; public bool wasIgnored; }
+    private readonly List<LadderCollisionPair> ladderIgnored = new List<LadderCollisionPair>();
     private ClimbableLadder activeLadder;
-    private float ladderCooldown, ladderVerticalSpeed, ladderExitTime;
-    private bool ladderMantling;
-    private Vector3 ladderClimbForward, ladderExitTarget, ladderExitLift;
-    private bool ladderExitLifted;
+    private LadderPhase ladderPhase;
+    private float ladderCooldown, ladderDistance, ladderSpeed, ladderExitTime, ladderExitBlockedTime, ladderExitTimeout;
+    private float nextLadderExitProbe;
+    private bool ladderNeedsInputRelease, ladderBlockedMessage;
+    private Vector3 ladderOffset, ladderOutward, ladderExitLift, ladderExitAcross, ladderExitTarget;
+    private struct LadderLandingCandidate { public Vector3 floor; public float score; }
+    private readonly List<LadderLandingCandidate> ladderLandingCandidates = new List<LadderLandingCandidate>(160);
+    private static readonly float[] LadderSearchAngles = { 0f, -25f, 25f, -50f, 50f, -80f, 80f, -110f, 110f, -145f, 145f, 180f };
     private const float SimulationStep = 1f / 120f;
 
     private Vector3 BodyAttachment => transform.position + Vector3.up * controller.height * 0.65f;
@@ -138,6 +171,17 @@ public class PlayerMovement : MonoBehaviour
         float dt = Mathf.Min(Time.deltaTime, 0.08f);
         if (dt <= 0f) return;
         bool controls = ReadInput();
+        Keyboard keyboard = Keyboard.current;
+        if (controls && keyboard != null && (enableFreeFlyCheat || IsFreeFlying) &&
+            (keyboard.digit0Key.wasPressedThisFrame || keyboard.numpad0Key.wasPressedThisFrame))
+            SetFreeFly(!IsFreeFlying);
+        if (IsFreeFlying)
+        {
+            if (controls) MoveFreeFly(dt);
+            else velocity = Vector3.zero;
+            UpdateCamera(dt);
+            return; // Skip gravity, collisions and normal parkour attachment logic.
+        }
         aimPoint = controls ? FindGrapplePoint() : null;
         if (!controls && grapplePoint != null) EndGrapple();
         if (controls && grapplePoint != null && jumpPressed)
@@ -161,6 +205,68 @@ public class PlayerMovement : MonoBehaviour
         UpdateCamera(dt);
     }
 
+    private void SetFreeFly(bool enabled, bool forceExit = false)
+    {
+        if (controller == null || IsFreeFlying == enabled) return;
+        if (enabled)
+        {
+            if (!controller.enabled) return;
+            freeFlyEntryPosition = transform.position;
+            freeFlyEntryCrouched = crouched;
+            // Restore ladder collision pairs before disabling the controller.
+            StopLadder();
+            EndGrapple();
+            rail = null; aimPoint = null;
+            sliding = grounded = false;
+            ClearLandingSlide();
+            controller.enabled = false;
+            SetCrouched(false);
+            IsFreeFlying = true;
+            Mode = MovementMode.FreeFly;
+        }
+        else
+        {
+            // Do not re-enable a standing capsule inside a wall after noclipping.
+            if (!CanStand())
+            {
+                if (!forceExit)
+                {
+                    WaterAnnouncements.Post("Move into open space, then press 0 to stop flying", 3f);
+                    return;
+                }
+                // Component shutdown: restore the original pose/height if the
+                // current flight location cannot contain the standing controller.
+                transform.position = freeFlyEntryPosition;
+                SetCrouched(freeFlyEntryCrouched);
+            }
+            IsFreeFlying = false;
+            controller.enabled = true;
+            Mode = MovementMode.Air;
+            grounded = false;
+            groundIgnoreTime = 0.05f;
+            wallCooldown = railCooldown = 0.2f;
+            GetComponent<WaterContactRespawn>()?.GrantRespawnGrace(0.2f);
+        }
+        velocity = Vector3.zero;
+        wallTime = wallJumpGrace = wallExitControlTimer = 0f;
+        jumpHeld = jumpPressed = slidePressed = grapplePressed = false;
+        GetComponent<WaterContactRespawn>()?.ResetContactHistory();
+        CheckpointManager.Instance?.NotifyTeleport(this);
+    }
+    private void MoveFreeFly(float dt)
+    {
+        Keyboard keyboard = Keyboard.current;
+        if (keyboard == null) { velocity = Vector3.zero; return; }
+        float vertical = (keyboard.spaceKey.isPressed ? 1f : 0f) -
+            ((keyboard.cKey.isPressed || keyboard.leftCtrlKey.isPressed || keyboard.rightCtrlKey.isPressed) ? 1f : 0f);
+        Vector3 input = playerCamera.transform.forward * moveInput.y + playerCamera.transform.right * moveInput.x +
+                        Vector3.up * vertical;
+        bool boost = keyboard.leftShiftKey.isPressed || keyboard.rightShiftKey.isPressed;
+        float speed = Mathf.Max(0.1f, freeFlySpeed) * (boost ? Mathf.Max(1f, freeFlyBoostMultiplier) : 1f);
+        velocity = Vector3.ClampMagnitude(input, 1f) * speed;
+        transform.position += velocity * dt;
+    }
+
     private bool ReadInput()
     {
         Keyboard keyboard = Keyboard.current;
@@ -175,7 +281,11 @@ public class PlayerMovement : MonoBehaviour
         }
         else if (!controls && Application.isFocused && mouse != null && mouse.leftButton.wasPressedThisFrame)
             SetCursorLocked(true); 
-        if (!controls) return false;
+        if (!controls)
+        {
+            ClearLandingSlide();
+            return false;
+        }
         if (mouse != null)
         {
             Vector2 look = mouse.delta.ReadValue() * mouseSensitivity;
@@ -228,8 +338,11 @@ public class PlayerMovement : MonoBehaviour
             return;
         }
 
+        if (slidePressed && !grounded && (wallSlideEligible || Mode == MovementMode.WallRun))
+            slideOnLandingQueued = true;
+
         if (sliding && (!grounded || slidePressed)) sliding = false;
-        else if (slidePressed && grounded)
+        else if ((slidePressed || slideOnLandingQueued) && grounded)
         {
             sliding = true;
             slideTime = 0f;
@@ -238,6 +351,8 @@ public class PlayerMovement : MonoBehaviour
             if (direction.sqrMagnitude < 1f) direction = Vector3.ProjectOnPlane(transform.forward, ground.normal);
             velocity = direction.normalized * Mathf.Max(direction.magnitude, slideStartSpeed);
         }
+        // Consume once. Holding C cannot repeatedly restart/boost the slide.
+        if (grounded) ClearLandingSlide();
         if (!sliding && crouched && CanStand()) SetCrouched(false);
 
         if (jumpPressed && !grounded && wallJumpGrace > 0f)
@@ -308,162 +423,345 @@ public class PlayerMovement : MonoBehaviour
         MoveBody(velocity * dt + (grounded ? Vector3.down * (3f * dt) : Vector3.zero));
     }
 
+    private Vector3 LadderFeetOffset => transform.TransformPoint(controller.center) - transform.position -
+                                        Vector3.up * (controller.height * 0.5f);
+    private Vector3 LadderFeet => transform.position + LadderFeetOffset;
+
     private bool SimulateLadder(float dt)
     {
-        // Grappling can take over immediately, including when E is pressed on a ladder.
+        if (Mathf.Abs(moveInput.y) < 0.1f) ladderNeedsInputRelease = false;
+        if (activeLadder == null && ladderPhase != LadderPhase.None) StopLadder();
         if (grapplePoint != null)
         {
-            activeLadder = null;
-            ladderMantling = false;
-            ladderVerticalSpeed = 0f;
-            return false;
+            if (activeLadder == null) return false;
+            Vector3 grappleVelocity = velocity;
+            if (TryDetachLadder(false)) { velocity = grappleVelocity; return false; }
+            EndGrapple();
         }
-        if (activeLadder != null && (!activeLadder.isActiveAndEnabled || Cursor.lockState != CursorLockMode.Locked))
-            LeaveLadder(false);
-        if (activeLadder != null && !ladderMantling && !activeLadder.Touches(controller))
-        {
-            // Give a top exit a chance before dropping attachment at the trigger's upper edge.
-            if (moveInput.y <= 0.1f || !TryBeginLadderExit()) LeaveLadder(false);
-        }
-
+        if (activeLadder != null && (!activeLadder.isActiveAndEnabled || !activeLadder.TryGetPath(out _)))
+        { StopLadder(); return false; }
         if (activeLadder == null)
         {
-            if (ladderCooldown > 0f || Mathf.Abs(moveInput.y) < 0.1f || jumpPressed || (crouched && !CanStand())) return false;
-            float nearest = float.PositiveInfinity;
-            foreach (ClimbableLadder candidate in ClimbableLadder.Active)
+            if (ladderNeedsInputRelease || ladderCooldown > 0f || Mathf.Abs(moveInput.y) < 0.1f || jumpPressed ||
+                (crouched && !CanStand())) return false;
+            ClimbableLadder best = null;
+            ClimbableLadder.Path bestPath = default;
+            float bestDistance = 0f, nearest = float.PositiveInfinity;
+            foreach (ClimbableLadder ladder in ClimbableLadder.Active)
             {
-                if (candidate == null || !candidate.isActiveAndEnabled || !candidate.Touches(controller)) continue;
-                float distance = (candidate.transform.position - controller.bounds.center).sqrMagnitude;
-                if (distance >= nearest) continue;
-                activeLadder = candidate;
-                nearest = distance;
+                if (ladder == null || !ladder.isActiveAndEnabled ||
+                    !ladder.CanGrab(controller, transform.forward, moveInput.y, out var path, out float distance)) continue;
+                float score = (LadderFeet - path.Point(distance)).sqrMagnitude;
+                if (score >= nearest) continue;
+                nearest = score; best = ladder; bestPath = path; bestDistance = distance;
             }
-            if (activeLadder == null) return false;
-            rail = null;
-            sliding = false;
+            if (best == null) return false;
+            ClearLandingSlide();
+            activeLadder = best;
+            rail = null; aimPoint = null; sliding = false;
             SetCrouched(false);
+            ladderDistance = bestDistance;
+            // Capture the current offset: no snap toward a box center or camera-facing direction.
+            Vector3 offset = LadderFeet - bestPath.Point(ladderDistance);
+            ladderOffset = best.StoreOffset(offset);
+            ladderOutward = Vector3.ProjectOnPlane(offset, Vector3.up).normalized;
+            if (ladderOutward.sqrMagnitude < 0.01f)
+                ladderOutward = -Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized;
+            ladderSpeed = 0f; ladderPhase = LadderPhase.Climb;
+            ladderBlockedMessage = false; nextLadderExitProbe = 0f;
             velocity = Vector3.zero;
-            ladderVerticalSpeed = ladderExitTime = 0f;
-            ladderMantling = false;
-            // Remember the direction the player approached from, independent of trigger rotation.
-            ladderClimbForward = Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized;
             wallTime = wallJumpGrace = wallExitControlTimer = 0f;
+            IgnoreLadderColliders();
         }
 
         Mode = MovementMode.Ladder;
         grounded = false;
         if (jumpPressed)
         {
-            LeaveLadder(true);
-            return false;
-        }
-        if (ladderMantling)
-        {
-            ladderExitTime += dt;
-            // Clear the edge vertically before moving onto the platform.
-            if (!ladderExitLifted && (transform.position - ladderExitLift).sqrMagnitude <= 0.0004f)
-                ladderExitLifted = true;
-            Vector3 target = ladderExitLifted ? ladderExitTarget : ladderExitLift;
-            Vector3 step = Vector3.MoveTowards(transform.position, target, activeLadder.topExitSpeed * dt) - transform.position;
-            MoveBody(step);
-            if ((transform.position - ladderExitTarget).sqrMagnitude < 0.0025f || ladderExitTime > 2f)
-            {
-                LeaveLadder(false);
-                ladderCooldown = 1f; // Allow ordinary W movement away from the trigger after the exit.
-            }
+            if (TryDetachLadder(true)) return false;
             return true;
         }
-
-        ladderVerticalSpeed = Mathf.MoveTowards(ladderVerticalSpeed, moveInput.y * activeLadder.climbSpeed,
-                                                activeLadder.acceleration * dt);
-        // Climbing never snaps or pulls the player toward a ladder centerline.
-        // Preserve horizontal position and let the CharacterController resolve real geometry.
-        velocity = Vector3.up * ladderVerticalSpeed;
-        MoveBody(velocity * dt);
-
-        if (moveInput.y > 0.1f) TryBeginLadderExit();
-        else if (moveInput.y < -0.1f && (controller.collisionFlags & CollisionFlags.Below) != 0)
-            LeaveLadder(false);
+        if (ladderPhase != LadderPhase.Climb)
+        {
+            StepLadderExit(dt);
+            return true;
+        }
+        if (!activeLadder.TryGetPath(out var livePath)) { StopLadder(); return false; }
+        ladderDistance = Mathf.Clamp(ladderDistance, 0f, livePath.length);
+        float requested = moveInput.y * Mathf.Max(0.1f, activeLadder.climbSpeed);
+        ladderSpeed = Mathf.MoveTowards(ladderSpeed, requested, Mathf.Max(0.1f, activeLadder.acceleration) * dt);
+        float nextDistance = Mathf.Clamp(ladderDistance + ladderSpeed * dt, 0f, livePath.length);
+        Vector3 offsetWorld = activeLadder.RestoreOffset(ladderOffset);
+        Vector3 target = livePath.Point(nextDistance) + offsetWorld - LadderFeetOffset;
+        MoveLadderWithCollision(target - transform.position);
+        ladderDistance = livePath.Distance(LadderFeet - offsetWorld);
+        velocity = Vector3.zero;
+        bool climbBlocked = Vector3.Distance(transform.position, target) > 0.08f;
+        if (climbBlocked)
+        {
+            ladderSpeed = 0f;
+            ShowLadderBlocked("Level geometry is blocking this ladder path");
+        }
+        float remainingToTop = livePath.length - ladderDistance;
+        bool nearExit = remainingToTop <= Mathf.Max(0.02f, ladderExitEarlyDistance) ||
+                        (climbBlocked && remainingToTop <= Mathf.Max(0.05f, ladderExitBlockedTopDistance));
+        if (moveInput.y > 0.1f && nearExit && Time.time >= nextLadderExitProbe)
+        {
+            nextLadderExitProbe = Time.time + 0.25f;
+            if (!TryBeginObjectLadderExit(livePath))
+                ShowLadderBlocked("No clear landing at ladder top — S to descend or Space to jump off");
+        }
+        else if (moveInput.y < -0.1f && ladderDistance <= 0.02f)
+        {
+            if (TryDetachLadder(false)) return false;
+        }
         return true;
     }
 
-    private bool TryBeginLadderExit()
+    private void ShowLadderBlocked(string message)
     {
-        if (activeLadder == null || ladderMantling) return false;
-        float feetOffset = controller.bounds.min.y - transform.position.y;
-        float clearance = Mathf.Max(activeLadder.topClearance, controller.skinWidth + 0.03f);
-        if (activeLadder.automaticTopExit && activeLadder.topExitPoint != null)
+        if (ladderBlockedMessage) return;
+        ladderBlockedMessage = true;
+        WaterAnnouncements.Post(message, 3f);
+    }
+
+    private void IgnoreLadderColliders()
+    {
+        ladderIgnored.Clear();
+        foreach (Collider collider in activeLadder.GetModelColliders()) AddIgnoredLadderCollider(collider);
+        if (activeLadder.additionalLadderColliders != null)
+            foreach (Collider collider in activeLadder.additionalLadderColliders) AddIgnoredLadderCollider(collider);
+    }
+    private void AddIgnoredLadderCollider(Collider collider)
+    {
+        if (collider == null || collider == controller || collider.isTrigger || !collider.enabled ||
+            !collider.gameObject.activeInHierarchy || collider.transform.IsChildOf(transform)) return;
+        foreach (var pair in ladderIgnored) if (pair.collider == collider) return;
+        bool ignored = Physics.GetIgnoreCollision(controller, collider);
+        ladderIgnored.Add(new LadderCollisionPair { collider = collider, wasIgnored = ignored });
+        if (!ignored) Physics.IgnoreCollision(controller, collider, true);
+    }
+    private void RestoreLadderColliders()
+    {
+        if (controller != null)
+            foreach (var pair in ladderIgnored)
+                if (pair.collider != null && pair.collider.enabled && pair.collider.gameObject.activeInHierarchy &&
+                    controller.enabled && gameObject.activeInHierarchy)
+                    Physics.IgnoreCollision(controller, pair.collider, pair.wasIgnored);
+        ladderIgnored.Clear();
+    }
+    private bool IgnoreLadderQueryCollider(Collider collider, bool includeLadder)
+    {
+        if (collider == null || collider.transform.IsChildOf(transform)) return true;
+        return !includeLadder && activeLadder != null && activeLadder.IsOwnCollider(collider);
+    }
+    private void LadderCapsule(Vector3 root, out Vector3 bottom, out Vector3 top, out float radius)
+    {
+        radius = Mathf.Max(0.05f, controller.radius - Mathf.Min(0.025f, controller.skinWidth * 0.25f));
+        Vector3 center = root + standingCenter;
+        float half = Mathf.Max(0f, standingHeight * 0.5f - radius);
+        bottom = center - Vector3.up * half; top = center + Vector3.up * half;
+    }
+    private bool LadderPoseClear(Vector3 root, bool includeLadder)
+    {
+        LadderCapsule(root, out Vector3 bottom, out Vector3 top, out float radius);
+        Collider[] found = Physics.OverlapCapsule(bottom, top, radius, environmentMask, QueryTriggerInteraction.Ignore);
+        foreach (Collider collider in found)
+            if (!IgnoreLadderQueryCollider(collider, includeLadder)) return false;
+        return true;
+    }
+    private bool LadderSegmentClear(Vector3 from, Vector3 to)
+    {
+        Vector3 delta = to - from;
+        float length = delta.magnitude;
+        if (length < 0.001f) return LadderPoseClear(to, false);
+        LadderCapsule(from, out Vector3 bottom, out Vector3 top, out float radius);
+        RaycastHit[] found = Physics.CapsuleCastAll(bottom, top, radius, delta / length, length,
+                                                   environmentMask, QueryTriggerInteraction.Ignore);
+        foreach (var hit in found)
+            if (!IgnoreLadderQueryCollider(hit.collider, false) && hit.distance < length - 0.01f) return false;
+        return LadderPoseClear(to, false);
+    }
+    private void MoveLadderWithCollision(Vector3 delta)
+    {
+        if (delta.sqrMagnitude < 0.00000001f) return;
+        // Controller stays enabled: only this ladder's own rungs are ignored, never the whole world.
+        controller.Move(delta);
+    }
+
+    private bool TryLadderSupport(Vector3 horizontalPoint, float expectedFloor, float above, out RaycastHit support)
+    {
+        support = default;
+        Vector3 origin = horizontalPoint; origin.y = expectedFloor + above;
+        RaycastHit[] found = Physics.RaycastAll(origin, Vector3.down, above + Mathf.Max(1.1f, ladderExitMaximumDrop + 0.2f), environmentMask, QueryTriggerInteraction.Ignore);
+        float nearest = float.PositiveInfinity;
+        foreach (var hit in found)
         {
-            Vector3 target = activeLadder.topExitPoint.position + Vector3.up * clearance;
-            if (target.y - transform.position.y <= 0.45f && target.y - transform.position.y >= -0.6f &&
-                TrySetLadderExit(target)) return true;
+            if (IgnoreLadderQueryCollider(hit.collider, false) || hit.distance >= nearest ||
+                hit.normal.y < Mathf.Cos(controller.slopeLimit * Mathf.Deg2Rad)) continue;
+            nearest = hit.distance; support = hit;
         }
-        if (!activeLadder.detectTopLedge) return false;
-        Vector3 forward = ladderClimbForward.sqrMagnitude > 0.1f ? ladderClimbForward : transform.forward;
-        Vector3 feet = transform.position + Vector3.up * feetOffset;
-        // Try near/far support points, since platform edges do not all have the same thickness.
-        for (int i = 0; i < 3; i++)
+        return nearest < float.PositiveInfinity;
+    }
+    private bool TryBeginObjectLadderExit(ClimbableLadder.Path path)
+    {
+        float allowedRise = Mathf.Max(0.1f, activeLadder.maximumExitRise) + Mathf.Max(0f, ladderExitExtraRise);
+        float allowedDrop = Mathf.Max(0.1f, ladderExitMaximumDrop);
+        float reach = Mathf.Max(0.5f, activeLadder.exitReach) + Mathf.Max(0f, ladderExitExtraReach);
+        // An authored marker is preferred, but still needs a nearby floor, a
+        // standing-sized landing and a clear route. Never teleport to it blindly.
+        if (activeLadder.topExitPoint != null)
         {
-            float distance = controller.radius + 0.3f + i * 0.5f;
-            float searchHeight = standingHeight + 0.5f;
-            Vector3 origin = feet + forward * distance + Vector3.up * searchHeight;
-            if (!Cast(origin, 0f, Vector3.down, searchHeight + 0.6f, environmentMask, out RaycastHit support)) continue;
-            if (support.normal.y < Mathf.Cos(controller.slopeLimit * Mathf.Deg2Rad)) continue;
-            float rise = support.point.y - feet.y;
-            if (rise > 0.4f || rise < -0.5f) continue;
-            Vector3 target = support.point + Vector3.up * (clearance - feetOffset);
-            if (TrySetLadderExit(target)) return true;
+            Vector3 marker = activeLadder.topExitPoint.position;
+            if (Vector3.ProjectOnPlane(marker - transform.position, Vector3.up).magnitude <= reach + controller.radius &&
+                TryLadderSupport(marker, path.top.y, allowedRise + 0.25f, out var markerFloor) &&
+                IsLadderLandingHeight(markerFloor.point, path.top.y, allowedRise, allowedDrop) &&
+                TryPrepareLadderExit(markerFloor.point)) return true;
+        }
+        Vector3 preferred = Vector3.ProjectOnPlane(-ladderOutward, Vector3.up).normalized;
+        if (preferred.sqrMagnitude < 0.01f) preferred = Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized;
+        if (preferred.sqrMagnitude < 0.01f) preferred = Vector3.forward;
+        ladderLandingCandidates.Clear();
+        float first = Mathf.Max(0.25f, controller.radius + 0.1f);
+        foreach (float angle in LadderSearchAngles)
+        {
+            Vector3 direction = Quaternion.AngleAxis(angle, Vector3.up) * preferred;
+            // Include the far boundary even when Reach is not a multiple of 0.3.
+            for (float distance = first; distance <= reach + 0.299f; distance += 0.3f)
+            {
+                float actualDistance = Mathf.Min(distance, reach);
+                Vector3 probe = LadderFeet + direction * actualDistance;
+                if (TryLadderSupport(probe, path.top.y, allowedRise + 0.25f, out var floor) &&
+                    IsLadderLandingHeight(floor.point, path.top.y, allowedRise, allowedDrop))
+                {
+                    ladderLandingCandidates.Add(new LadderLandingCandidate {
+                        floor = floor.point,
+                        score = (floor.point - LadderFeet).sqrMagnitude + Mathf.Abs(angle) * 0.008f
+                    });
+                }
+                if (actualDistance >= reach) break;
+            }
+        }
+        ladderLandingCandidates.Sort(CompareLadderLandings);
+        foreach (LadderLandingCandidate candidate in ladderLandingCandidates)
+            if (TryPrepareLadderExit(candidate.floor)) return true;
+        return false;
+    }
+    private static int CompareLadderLandings(LadderLandingCandidate a, LadderLandingCandidate b) => a.score.CompareTo(b.score);
+    private static bool IsLadderLandingHeight(Vector3 floor, float top, float rise, float drop) =>
+        floor.y >= top - drop && floor.y <= top + rise;
+
+    private bool LadderLandingHasSupport(Vector3 floor)
+    {
+        // Center plus at least two footprint samples. This tolerates an edge or
+        // uneven stone floor without treating a single isolated point as a platform.
+        float spread = Mathf.Max(0.08f, controller.radius * 0.65f);
+        int supported = 0;
+        for (int i = 0; i < 4; i++)
+        {
+            Vector3 offset = i == 0 ? Vector3.right : i == 1 ? Vector3.left : i == 2 ? Vector3.forward : Vector3.back;
+            if (TryLadderSupport(floor + offset * spread, floor.y, 0.3f, out var hit) &&
+                Mathf.Abs(hit.point.y - floor.y) <= Mathf.Max(0.2f, controller.stepOffset)) supported++;
+        }
+        return supported >= 2;
+    }
+    private bool TryPrepareLadderExit(Vector3 floor)
+    {
+        if (!LadderLandingHasSupport(floor)) return false;
+        float clearance = Mathf.Max(activeLadder.topClearance, controller.skinWidth + 0.04f);
+        Vector3 target = floor - LadderFeetOffset + Vector3.up * clearance;
+        if (!LadderPoseClear(target, true)) return false;
+        float extraLimit = Mathf.Max(0f, ladderExitObstacleClearance);
+        // Try the lowest clear route first. If it catches the platform lip,
+        // progressively raise the crossing rather than rejecting the platform.
+        for (float extra = 0f; extra <= extraLimit + 0.199f; extra += 0.2f)
+        {
+            float liftExtra = Mathf.Min(extra, extraLimit);
+            Vector3 lifted = transform.position;
+            lifted.y = Mathf.Max(lifted.y, target.y + 0.05f) + liftExtra;
+            Vector3 across = target; across.y = lifted.y;
+            if (LadderSegmentClear(transform.position, lifted) && LadderSegmentClear(lifted, across) &&
+                LadderSegmentClear(across, target))
+            {
+                ladderExitLift = lifted; ladderExitAcross = across; ladderExitTarget = target;
+                ladderPhase = LadderPhase.Lift;
+                ladderExitTime = ladderExitBlockedTime = 0f;
+                ladderExitTimeout = 1f + (Vector3.Distance(transform.position, lifted) + Vector3.Distance(lifted, across) +
+                                        Vector3.Distance(across, target)) / Mathf.Max(0.1f, activeLadder.topExitSpeed);
+                return true;
+            }
+            if (liftExtra >= extraLimit) break;
         }
         return false;
     }
-
-    private bool TrySetLadderExit(Vector3 target)
+    private void StepLadderExit(float dt)
     {
-        Vector3 lift = transform.position;
-        lift.y = Mathf.Max(lift.y, target.y);
-        // Check both segments, so automatic exit never intentionally moves through the wall or a ceiling.
-        if (!LadderExitPathClear(transform.position, lift) || !LadderExitPathClear(lift, target)) return false;
-        ladderExitLift = lift;
-        ladderExitTarget = target;
-        ladderExitLifted = false;
-        ladderExitTime = 0f;
-        ladderMantling = true;
-        ladderVerticalSpeed = 0f;
-        velocity = Vector3.zero;
-        return true;
-    }
-
-    private bool LadderExitPathClear(Vector3 from, Vector3 to)
-    {
-        int steps = Mathf.Max(1, Mathf.CeilToInt(Vector3.Distance(from, to) / 0.15f));
-        float radius = Mathf.Max(0.05f, controller.radius - controller.skinWidth - 0.015f);
-        float halfAxis = Mathf.Max(0f, standingHeight * 0.5f - radius);
-        for (int step = 0; step <= steps; step++)
+        Vector3 target = ladderPhase == LadderPhase.Lift ? ladderExitLift :
+                          ladderPhase == LadderPhase.Across ? ladderExitAcross : ladderExitTarget;
+        Vector3 before = transform.position;
+        Vector3 desired = Vector3.MoveTowards(before, target, Mathf.Max(0.1f, activeLadder.topExitSpeed) * dt);
+        MoveLadderWithCollision(desired - before);
+        ladderExitTime += dt;
+        if ((transform.position - target).sqrMagnitude < 0.0004f)
         {
-            Vector3 center = Vector3.Lerp(from, to, step / (float)steps) + standingCenter;
-            int count = Physics.OverlapCapsuleNonAlloc(center - Vector3.up * halfAxis, center + Vector3.up * halfAxis,
-                radius, overlaps, environmentMask, QueryTriggerInteraction.Ignore);
-            if (count >= overlaps.Length) return false;
-            for (int i = 0; i < count; i++)
-                if (!overlaps[i].transform.IsChildOf(transform)) return false;
+            if (ladderPhase == LadderPhase.Lift) ladderPhase = LadderPhase.Across;
+            else if (ladderPhase == LadderPhase.Across) ladderPhase = LadderPhase.Lower;
+            else if (TryDetachLadder(false)) return;
         }
+        if ((transform.position - before).sqrMagnitude < 0.0000001f && (desired - before).sqrMagnitude > 0.000001f)
+            ladderExitBlockedTime += dt;
+        else ladderExitBlockedTime = 0f;
+        if (ladderExitBlockedTime > 0.25f || ladderExitTime > ladderExitTimeout)
+        {
+            // A moving obstruction appeared. Release at the current safe position if possible.
+            // Never pull a partially completed exit back across the platform to its old offset.
+            if (TryDetachLadder(false)) return;
+            if (activeLadder.TryGetPath(out var path))
+            {
+                ladderDistance = path.Distance(LadderFeet);
+                ladderOffset = activeLadder.StoreOffset(LadderFeet - path.Point(ladderDistance));
+            }
+            ladderPhase = LadderPhase.Climb;
+            ladderSpeed = 0f;
+            ShowLadderBlocked("Ladder landing became blocked — S to descend or Space to jump off");
+        }
+    }
+    private bool TryDetachLadder(bool jump)
+    {
+        if (activeLadder == null) { StopLadder(); return true; }
+        float away = activeLadder.jumpAwaySpeed, up = activeLadder.jumpUpSpeed;
+        Vector3 outward = ladderOutward;
+        if (!LadderPoseClear(transform.position, true))
+        {
+            bool cleared = false;
+            for (float distance = 0.15f; distance <= 1.5f; distance += 0.15f)
+            {
+                Vector3 candidate = transform.position + outward * distance;
+                if (!LadderPoseClear(candidate, true) || !LadderSegmentClear(transform.position, candidate)) continue;
+                MoveLadderWithCollision(candidate - transform.position);
+                cleared = LadderPoseClear(transform.position, true);
+                if (cleared) break;
+            }
+            if (!cleared) { ShowLadderBlocked("No clear ladder release space — move up or down first"); return false; }
+        }
+        StopLadder();
+        velocity = jump ? outward * away + Vector3.up * up : Vector3.zero;
+        groundIgnoreTime = jump ? 0.15f : 0f;
         return true;
     }
-
-    private void LeaveLadder(bool jump)
+    private void StopLadder()
     {
-        Vector3 outward = ladderClimbForward.sqrMagnitude > 0.1f ? -ladderClimbForward :
-                          (activeLadder != null ? activeLadder.Outward : -transform.forward);
-        float awaySpeed = activeLadder != null ? activeLadder.jumpAwaySpeed : 6f;
-        float upSpeed = activeLadder != null ? activeLadder.jumpUpSpeed : 7f;
-        activeLadder = null;
-        ladderMantling = false;
-        ladderVerticalSpeed = ladderExitTime = 0f;
-        ladderCooldown = 0.4f;
+        RestoreLadderColliders();
+        activeLadder = null; ladderPhase = LadderPhase.None; ladderSpeed = 0f;
+        ladderNeedsInputRelease = true; ladderCooldown = 0.4f;
         wallCooldown = railCooldown = 0.4f;
         Mode = MovementMode.Air;
-        velocity = jump ? outward * awaySpeed + Vector3.up * upSpeed : Vector3.zero;
-        if (jump) groundIgnoreTime = 0.15f;
+    }
+
+    private void ClearLandingSlide()
+    {
+        slideOnLandingQueued = false;
+        wallSlideEligible = false;
     }
 
     private void Accelerate(Vector3 direction, float desiredSpeed, float acceleration, float dt)
@@ -501,6 +799,9 @@ public class PlayerMovement : MonoBehaviour
     {
         bool entering = Mode != MovementMode.WallRun;
         Mode = MovementMode.WallRun;
+        wallSlideEligible = true;
+        // Handle C pressed on the exact simulation step the wall run starts.
+        if (slidePressed) slideOnLandingQueued = true;
         wallTime += dt;
         wallJumpGrace = 0.2f;
         wallNormal = normal;
@@ -558,6 +859,7 @@ public class PlayerMovement : MonoBehaviour
         railSpeed = Mathf.Clamp(Speed, railStartSpeed, railMaximumSpeed);
         sliding = false;
         if (crouched && CanStand()) SetCrouched(false);
+        ClearLandingSlide();
         Mode = MovementMode.Rail;
         return true;
     }
@@ -625,6 +927,7 @@ public class PlayerMovement : MonoBehaviour
 
     private void BeginGrapple(GrapplePoint point)
     {
+        ClearLandingSlide();
         Vector3 toAnchor = point.Position - BodyAttachment;
         if (toAnchor.magnitude < minimumRopeLength || RopeBlocked(point)) return;
         grapplePoint = point;
@@ -778,21 +1081,30 @@ public class PlayerMovement : MonoBehaviour
         }
     }
 
+    public Vector3 StartSpawnPosition => respawnPoint != null ? respawnPoint.position : spawnPosition;
+    public Quaternion StartSpawnRotation => respawnPoint != null ? respawnPoint.rotation : spawnRotation;
+
+    // Manual respawns use the saved checkpoint but do not charge health; water deaths are routed by the manager.
     public void Respawn()
     {
+        if (CheckpointManager.Instance != null && CheckpointManager.Instance.player == this &&
+            CheckpointManager.Instance.TryGetCheckpoint(out Vector3 checkpointPosition, out Quaternion checkpointRotation))
+            RespawnAt(checkpointPosition, checkpointRotation);
+        else RespawnAt(StartSpawnPosition, StartSpawnRotation);
+    }
+
+    public void RespawnAt(Vector3 position, Quaternion rotation)
+    {
+        IsFreeFlying = false; // The normal respawn below restores the controller.
+        ClearLandingSlide();
+        StopLadder();
         EndGrapple();
-        activeLadder = null;
-        ladderMantling = false;
-        ladderVerticalSpeed = ladderExitTime = 0f;
-        ladderCooldown = 0.4f;
         rail = null;
         aimPoint = null;
         sliding = grounded = false;
         Mode = MovementMode.Air;
         controller.enabled = false;
         SetCrouched(false);
-        Vector3 position = respawnPoint != null ? respawnPoint.position : spawnPosition;
-        Quaternion rotation = respawnPoint != null ? respawnPoint.rotation : spawnRotation;
         transform.SetPositionAndRotation(position, rotation);
         controller.enabled = true;
         velocity = Vector3.zero;
@@ -805,20 +1117,22 @@ public class PlayerMovement : MonoBehaviour
         railCooldown = 0.3f;
         playerCamera.transform.localPosition = cameraStartLocal;
         playerCamera.transform.localRotation = Quaternion.identity;
-        GetComponent<WaterContactRespawn>()?.ResetContactHistory();
+        var waterContact = GetComponent<WaterContactRespawn>();
+        if (waterContact != null) waterContact.GrantRespawnGrace(waterContact.respawnGraceSeconds);
+        CheckpointManager.Instance?.NotifyTeleport(this);
     }
 
     private void OnApplicationFocus(bool hasFocus)
     {
-        if (!hasFocus) { EndGrapple(); SetCursorLocked(false); }
+        if (!hasFocus) { ClearLandingSlide(); EndGrapple(); SetCursorLocked(false); }
     }
 
     private void OnDisable()
     {
+        if (IsFreeFlying) SetFreeFly(false, true);
+        ClearLandingSlide();
+        StopLadder();
         EndGrapple();
-        activeLadder = null;
-        ladderMantling = false;
-        ladderVerticalSpeed = 0f;
         rail = null;
         sliding = false;
         if (controller != null && crouched && CanStand()) SetCrouched(false);
