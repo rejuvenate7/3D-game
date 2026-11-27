@@ -43,6 +43,8 @@ public class PlayerMovement : MonoBehaviour
     [SerializeField, Min(0f)] private float slideSteering = 5f;
 
     [Header("Wall running")]
+    [Tooltip("Only this material allows wall riding. If empty, only a material named Wall is allowed.")]
+    [SerializeField] private Material wallRideMaterial;
     [SerializeField] private LayerMask wallMask = Physics.DefaultRaycastLayers;
     [SerializeField, Min(1f)] private float wallRunSpeed = 18f;
     [SerializeField, Min(0.1f)] private float wallCheckDistance = 0.9f;
@@ -785,14 +787,75 @@ public class PlayerMovement : MonoBehaviour
 
         if (Mode == MovementMode.WallRun &&
             Cast(origin, 0.15f, -wallNormal, wallCheckDistance, wallMask, out wall) &&
-            Mathf.Abs(wall.normal.y) < 0.2f) return true;
+            Mathf.Abs(wall.normal.y) < 0.2f && IsWallRideSurface(wall)) return true;
         bool left = Cast(origin, 0.15f, -transform.right, wallCheckDistance, wallMask, out RaycastHit l);
         bool right = Cast(origin, 0.15f, transform.right, wallCheckDistance, wallMask, out RaycastHit r);
-        left &= Mathf.Abs(l.normal.y) < 0.2f;
-        right &= Mathf.Abs(r.normal.y) < 0.2f;
+        left &= Mathf.Abs(l.normal.y) < 0.2f && IsWallRideSurface(l);
+        right &= Mathf.Abs(r.normal.y) < 0.2f && IsWallRideSurface(r);
         wall = left && (!right || l.distance < r.distance) ? l : r;
         wallSide = left && (!right || l.distance < r.distance) ? -1 : 1;
         return left || right;
+    }
+
+    private bool IsWallRideMaterial(Material material)
+    {
+        if (material == null) return false;
+        if (wallRideMaterial != null && material == wallRideMaterial) return true;
+        string expected = wallRideMaterial != null ? wallRideMaterial.name : "Wall";
+        // sharedMaterials avoids creating material instances. Also accept Unity's
+        // instance suffix if another script already instantiated this material.
+        return string.Equals(material.name, expected, System.StringComparison.Ordinal) ||
+               string.Equals(material.name, expected + " (Instance)", System.StringComparison.Ordinal);
+    }
+    private bool IsWallRideSurface(RaycastHit hit)
+    {
+        if (hit.collider == null) return false;
+        Renderer renderer = hit.collider.GetComponent<Renderer>();
+        if (renderer == null) renderer = hit.collider.GetComponentInParent<Renderer>();
+        if (renderer == null)
+        {
+            // A parent collider can represent one visual child. Never choose an
+            // arbitrary material from a group containing several unrelated meshes.
+            Renderer[] children = hit.collider.GetComponentsInChildren<Renderer>();
+            if (children.Length == 1) renderer = children[0];
+        }
+        if (renderer == null) return false;
+        Material[] materials = renderer.sharedMaterials;
+        if (materials.Length == 0) return false;
+        if (materials.Length == 1) return IsWallRideMaterial(materials[0]);
+        bool allAllowed = true, anyAllowed = false;
+        foreach (Material material in materials)
+        {
+            bool allowed = IsWallRideMaterial(material);
+            allAllowed &= allowed; anyAllowed |= allowed;
+        }
+        if (allAllowed) return true;
+        if (!anyAllowed) return false;
+        // Mixed-material objects: only allow the face actually touched, when
+        // its MeshCollider and render mesh share the same triangle layout.
+        MeshCollider meshCollider = hit.collider as MeshCollider;
+        MeshFilter filter = renderer.GetComponent<MeshFilter>();
+        if (meshCollider == null || meshCollider.sharedMesh == null || filter == null ||
+            filter.sharedMesh != meshCollider.sharedMesh || meshCollider.convex) return false;
+        Mesh mesh = meshCollider.sharedMesh;
+        int triangle = hit.triangleIndex;
+        if (triangle < 0)
+        {
+            Ray ray = new Ray(hit.point + hit.normal * 0.1f, -hit.normal);
+            if (!meshCollider.Raycast(ray, out RaycastHit precise, 0.3f)) return false;
+            triangle = precise.triangleIndex;
+        }
+        if (triangle < 0) return false;
+        long firstTriangle = 0;
+        for (int submesh = 0; submesh < mesh.subMeshCount; submesh++)
+        {
+            if (mesh.GetTopology(submesh) != MeshTopology.Triangles) return false;
+            long triangleCount = (long)mesh.GetIndexCount(submesh) / 3;
+            if (triangle < firstTriangle + triangleCount)
+                return IsWallRideMaterial(materials[Mathf.Min(submesh, materials.Length - 1)]);
+            firstTriangle += triangleCount;
+        }
+        return false;
     }
 
     private void SimulateWall(float dt, Vector3 normal)
