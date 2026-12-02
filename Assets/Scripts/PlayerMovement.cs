@@ -58,6 +58,7 @@ public class PlayerMovement : MonoBehaviour
     [SerializeField, Min(1f)] private float railStartSpeed = 16f;
     [SerializeField, Min(1f)] private float railMaximumSpeed = 32f;
     [SerializeField, Min(0f)] private float railAcceleration = 6f;
+    [SerializeField] private AudioSource railSlidingAudioSource;
 
     [Header("Grapple")]
     [SerializeField, Min(2f)] private float grappleRange = 70f;
@@ -90,6 +91,18 @@ public class PlayerMovement : MonoBehaviour
     [Header("Respawn")]
     [Tooltip("Water deaths return here. Empty uses the player's initial scene position.")]
     [SerializeField] private Transform respawnPoint;
+
+    [Header("Footsteps")]
+    [SerializeField] private AudioSource footstepAudioSource;
+    [SerializeField, Min(0.05f)] private float walkingStepInterval = 0.7f;
+    [SerializeField, Min(0.05f)] private float runningStepInterval = 0.35f;
+
+    [Header("Jumping")]
+    [SerializeField] private AudioSource jumpingAudioSource;
+
+   
+
+private float footstepTimer;
 
     public MovementMode Mode { get; private set; } = MovementMode.Air;
     public float Speed => Vector3.ProjectOnPlane(velocity, Vector3.up).magnitude;
@@ -149,11 +162,19 @@ public class PlayerMovement : MonoBehaviour
         UpgradeGrappleSettings();
         controller = GetComponent<CharacterController>();
         tether = GetComponent<RopeTether>();
+        if(footstepAudioSource == null){
+            footstepAudioSource = GetComponent<AudioSource>();
+        }
+        if (railSlidingAudioSource == null)
+        {
+            railSlidingAudioSource = gameObject.AddComponent<AudioSource>();
+        }
+        
+
         if (tether == null) tether = gameObject.AddComponent<RopeTether>();
         if (playerCamera == null) playerCamera = GetComponentInChildren<Camera>();
         if (playerCamera == null || !playerCamera.transform.IsChildOf(transform))
         {
-            Debug.LogError("PlayerMovement needs a child Camera assigned to Player Camera.", this);
             enabled = false;
             return;
         }
@@ -204,8 +225,54 @@ public class PlayerMovement : MonoBehaviour
             Simulate(step);
             jumpPressed = slidePressed = false;
         }
+        UpdateFootsteps(dt);
+        UpdateRailAudio();
         UpdateCamera(dt);
     }
+
+    private void UpdateFootsteps(float dt){
+        if(footstepAudioSource ==  null || footstepAudioSource.clip == null){
+            return;
+        }
+
+        bool isWalking =
+        grounded &&
+        Mode == MovementMode.Ground &&
+        moveInput.sqrMagnitude > 0.01f &&
+        Speed > 0.1f;
+
+        if(isWalking){
+            if(!footstepAudioSource.isPlaying){
+                footstepAudioSource.loop = true;
+                footstepAudioSource.Play();
+            }
+        }
+        else{
+            if(footstepAudioSource.isPlaying){
+                footstepAudioSource.Stop();
+            }
+        }
+    }
+
+    private void UpdateRailAudio(){
+        if(railSlidingAudioSource == null){
+            return;
+        }
+        bool isSlidingOnRail = Mode == MovementMode.Rail && rail != null;
+
+        if(isSlidingOnRail){
+            if(!railSlidingAudioSource.isPlaying){
+                railSlidingAudioSource.loop = true;
+                railSlidingAudioSource.Play();
+            }
+        }
+        else{
+            if(railSlidingAudioSource.isPlaying){
+                railSlidingAudioSource.Stop();
+            }
+        }
+    }
+    
 
     private void SetFreeFly(bool enabled, bool forceExit = false)
     {
@@ -315,8 +382,13 @@ public class PlayerMovement : MonoBehaviour
         groundIgnoreTime = Mathf.Max(0f, groundIgnoreTime - dt);
         wallJumpGrace = Mathf.Max(0f, wallJumpGrace - dt);
         wallExitControlTimer = Mathf.Max(0f, wallExitControlTimer - dt);
+        bool wasGrounded = grounded;
         grounded = ProbeGround(out RaycastHit ground) && groundIgnoreTime <= 0f &&
                    Vector3.Dot(velocity, ground.normal) <= 1f;
+        
+        if(!wasGrounded && grounded && jumpingAudioSource !=null){
+            jumpingAudioSource.Play();
+        }
         if (grounded) { wallTime = 0f; wallJumpGrace = 0f; wallExitControlTimer = 0f; }
 
         ladderCooldown = Mathf.Max(0f, ladderCooldown - dt);
