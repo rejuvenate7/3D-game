@@ -43,7 +43,7 @@ public class CheckpointManager : MonoBehaviour
             enabled = false; return;
         }
         Instance = this;
-        if (player == null) player = FindFirstObjectByType<PlayerMovement>();
+        if (player == null) player = FindAnyObjectByType<PlayerMovement>();
         if (player == null)
         {
             Debug.LogError("CheckpointManager needs your Player assigned.", this);
