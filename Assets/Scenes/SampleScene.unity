@@ -16810,6 +16810,37 @@ Transform:
   - {fileID: 878511611}
   m_Father: {fileID: 229586516}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1 &890284119
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 890284120}
+  m_Layer: 0
+  m_Name: orbit
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!4 &890284120
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 890284119}
+  serializedVersion: 2
+  m_LocalRotation: {x: -0.100159496, y: 0.72159094, z: -0.090840295, w: -0.6789865}
+  m_LocalPosition: {x: -90.00197, y: 21.101688, z: 102.76442}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 1703096274}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &896172346
 GameObject:
   m_ObjectHideFlags: 0
@@ -30807,6 +30838,64 @@ MeshCollider:
   m_Convex: 0
   m_CookingOptions: 30
   m_Mesh: {fileID: -7975870569980761285, guid: 4b2aac89c33d1e742bdb8bf9d592a6a0, type: 3}
+--- !u!1 &1703096272
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 1703096274}
+  - component: {fileID: 1703096273}
+  m_Layer: 0
+  m_Name: TitleScreen
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &1703096273
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1703096272}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: d5169ae596de04b02a8a274092dafcb1, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::TitleScreen
+  gameTitle: Parkour Islands
+  showOnStart: 1
+  player: {fileID: 115369330}
+  orbitCenter: {fileID: 890284120}
+  orbitDistance: 45
+  orbitHeight: 20
+  orbitSpeed: 6
+  lookHeightOffset: 0
+  startAngle: 0
+  titleColor: {r: 0.12, g: 0.55, b: 1, a: 1}
+  buttonColor: {r: 0.04, g: 0.12, b: 0.24, a: 0.82}
+  buttonHoverColor: {r: 0.12, g: 0.55, b: 1, a: 0.95}
+  fadeSeconds: 0.35
+--- !u!4 &1703096274
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1703096272}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children:
+  - {fileID: 890284120}
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &1705182016 stripped
 GameObject:
   m_CorrespondingSourceObject: {fileID: 1621979153324706, guid: f855683b127eede4c9d170be2672ae27, type: 3}
@@ -38669,6 +38758,7 @@ SceneRoots:
   - {fileID: 1811709256}
   - {fileID: 832575519}
   - {fileID: 1616699453}
+  - {fileID: 1703096274}
   - {fileID: 1187665391}
   - {fileID: 743032575}
   - {fileID: 1174135976}
