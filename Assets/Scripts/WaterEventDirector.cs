@@ -47,6 +47,11 @@ public class WaterEventDirector : MonoBehaviour
     public bool fromNorth = true, fromEast = true, fromSouth = true, fromWest = true;
     [Tooltip("Move active walls vertically with the rising/descending ocean.")]
     public bool wavesFollowOceanHeight = true;
+    [Tooltip("Spawn each wave around the player's current position, so the player is always in the middle of its path " +
+             "wherever they are on the map. Arena Center still sets which way is North.")]
+    public bool spawnAroundPlayer = true;
+    [Tooltip("Optional. Who the waves are aimed at. Empty finds the Player automatically.")]
+    public Transform waveTarget;
 
     [Header("Automatic wave cover (solid colliders, no layers)")]
     public bool automaticWaveCover = true;
@@ -54,6 +59,9 @@ public class WaterEventDirector : MonoBehaviour
     [Min(0.05f)] public float coverCellSize = 0.25f;
     [Tooltip("Maximum ray samples per wave. Large waves automatically use coarser cells to fit this budget.")]
     [Range(1024, 1048576)] public int maximumCoverCells = 131072;
+    [Tooltip("Milliseconds per frame spent preparing a new wave's cover. The work is spread over several frames " +
+             "so spawning never freezes the game. Higher = the wave appears sooner but frames can hitch.")]
+    [Range(0.5f, 16f)] public float coverBuildMillisecondsPerFrame = 3f;
 
     [Tooltip("Distance beyond an obstacle's far face over which its hole closes. Smaller = faster refill. World metres, not seconds.")]
     [Min(0f)] public float coverRefillDistance = 4f;
@@ -70,6 +78,10 @@ public class WaterEventDirector : MonoBehaviour
         public WaterHazardSurface surface;
         public Vector3 direction;
         public float speed, remainingDistance, height;
+        // A wave stays hidden and still until its cover mask has finished building.
+        public WaveCoverMask cover;
+        public Renderer renderer;
+        public bool ready;
     }
     private readonly List<MovingWave> activeWaves = new List<MovingWave>();
     private readonly List<int> directions = new List<int>();
@@ -177,10 +189,22 @@ public class WaterEventDirector : MonoBehaviour
             if (activeWaves.Count < Mathf.Max(1, maximumActiveWaves)) SpawnWave();
             nextWaveTime = Time.time + RandomPositive(waveInterval, 0.1f);
         }
+
+        // Build at most one pending wave's cover per frame, within the time budget.
+        for (int i = 0; i < activeWaves.Count; i++)
+        {
+            MovingWave wave = activeWaves[i];
+            if (wave.ready || wave.surface == null) continue;
+            if (wave.cover == null) { MakeWaveReady(wave); break; }
+            if (wave.cover.Step(coverBuildMillisecondsPerFrame)) MakeWaveReady(wave);
+            break;
+        }
+
         for (int i = activeWaves.Count - 1; i >= 0; i--)
         {
             MovingWave wave = activeWaves[i];
             if (wave.surface == null) { activeWaves.RemoveAt(i); continue; }
+            if (!wave.ready) continue; // Still preparing: hidden and not moving.
             if (wave.remainingDistance <= 0f)
             {
                 wave.surface.gameObject.SetActive(false);
@@ -195,6 +219,12 @@ public class WaterEventDirector : MonoBehaviour
             wave.remainingDistance -= travel;
             // The final pose stays alive through this frame's contact checks.
         }
+    }
+    private void MakeWaveReady(MovingWave wave)
+    {
+        wave.ready = true;
+        if (wave.renderer != null) wave.renderer.enabled = true;
+        if (wave.surface != null) wave.surface.ResetPoseHistory();
     }
     private float OceanHeight => ocean != null ? ocean.transform.position.y : (arenaCenter != null ? arenaCenter.position.y : transform.position.y);
 
@@ -233,7 +263,10 @@ public class WaterEventDirector : MonoBehaviour
         Vector3[] axes = { Vector3.forward, Vector3.right, Vector3.back, Vector3.left };
         Vector3 outward = yaw * axes[choice];
         GetWallDimensions(out float width, out float height);
-        Vector3 position = center.position + outward * Mathf.Max(1f, spawnDistance);
+        Vector3 spawnCenter = center.position;
+        Transform target = spawnAroundPlayer ? FindWaveTarget() : null;
+        if (target != null) { spawnCenter.x = target.position.x; spawnCenter.z = target.position.z; }
+        Vector3 position = spawnCenter + outward * Mathf.Max(1f, spawnDistance);
         position.y = OceanHeight + height * 0.5f - waveSubmerge;
         // Source mesh local XZ is its plane: local Z becomes world up; local Y faces inward.
         Quaternion rotation = Quaternion.LookRotation(Vector3.up, -outward);
@@ -252,9 +285,10 @@ public class WaterEventDirector : MonoBehaviour
             return;
         }
         surface.transform.localScale = new Vector3(width / mesh.bounds.size.x, 1f, height / mesh.bounds.size.z);
+        WaveCoverMask cover = null;
         if (automaticWaveCover)
         {
-            WaveCoverMask cover = surface.GetComponent<WaveCoverMask>();
+            cover = surface.GetComponent<WaveCoverMask>();
             if (cover == null) cover = surface.gameObject.AddComponent<WaveCoverMask>();
             float lowerOffset = 0f, upperOffset = 0f;
             if (wavesFollowOceanHeight && ocean != null)
@@ -262,7 +296,8 @@ public class WaterEventDirector : MonoBehaviour
                 lowerOffset = Mathf.Min(minimumOceanHeight, maximumOceanHeight) - OceanHeight;
                 upperOffset = Mathf.Max(minimumOceanHeight, maximumOceanHeight) - OceanHeight;
             }
-            if (!cover.Initialize(surface, Mathf.Max(1f, spawnDistance) * 2f + Mathf.Max(0f, despawnMargin),
+            // Only validates here; the raycasts are spread over the next frames in Update.
+            if (!cover.BeginInitialize(surface, Mathf.Max(1f, spawnDistance) * 2f + Mathf.Max(0f, despawnMargin),
                 coverCellSize, maximumCoverCells, lowerOffset, upperOffset, coverRefillDistance, coverRefillSoftness))
             {
                 Debug.LogError("Wave was cancelled because its cover mask could not initialize. See the preceding error.", this);
@@ -271,12 +306,29 @@ public class WaterEventDirector : MonoBehaviour
                 return;
             }
         }
+        Renderer waveRenderer = surface.GetComponent<Renderer>();
+        bool ready = cover == null;
+        if (!ready && waveRenderer != null) waveRenderer.enabled = false; // Hidden until its cover is ready.
         surface.ResetPoseHistory();
         activeWaves.Add(new MovingWave {
             surface = surface, direction = -outward, speed = RandomPositive(waveSpeed, 0.01f), height = height,
-            remainingDistance = Mathf.Max(1f, spawnDistance) * 2f + Mathf.Max(0f, despawnMargin)
+            remainingDistance = Mathf.Max(1f, spawnDistance) * 2f + Mathf.Max(0f, despawnMargin),
+            cover = cover, renderer = waveRenderer, ready = ready
         });
         WaterAnnouncements.Post("A wave has spawned to the " + labels[choice], messageSeconds);
+    }
+
+    private Transform FindWaveTarget()
+    {
+        if (waveTarget != null) return waveTarget;
+        if (CheckpointManager.Instance != null && CheckpointManager.Instance.player != null)
+            waveTarget = CheckpointManager.Instance.player.transform;
+        if (waveTarget == null)
+        {
+            PlayerMovement player = FindFirstObjectByType<PlayerMovement>();
+            if (player != null) waveTarget = player.transform;
+        }
+        return waveTarget;
     }
 
     // Read actual plane-axis lengths, not Renderer.bounds: renderer bounds include wave
@@ -344,14 +396,17 @@ public class WaterEventDirector : MonoBehaviour
         Transform center = arenaCenter != null ? arenaCenter : transform;
         Quaternion yaw = Quaternion.Euler(0f, center.eulerAngles.y, 0f);
         Vector3[] axes = { Vector3.forward, Vector3.right, Vector3.back, Vector3.left };
+        Vector3 gizmoCenter = center.position;
+        if (Application.isPlaying && spawnAroundPlayer && waveTarget != null)
+        { gizmoCenter.x = waveTarget.position.x; gizmoCenter.z = waveTarget.position.z; }
         bool[] enabledDirections = { fromNorth, fromEast, fromSouth, fromWest };
         Gizmos.color = Color.cyan;
         for (int i = 0; i < axes.Length; i++)
         {
             if (!enabledDirections[i]) continue;
             Vector3 offset = yaw * axes[i] * spawnDistance;
-            Gizmos.DrawLine(center.position + offset, center.position - offset);
-            Gizmos.DrawWireSphere(center.position + offset, 2f);
+            Gizmos.DrawLine(gizmoCenter + offset, gizmoCenter - offset);
+            Gizmos.DrawWireSphere(gizmoCenter + offset, 2f);
         }
     }
 }

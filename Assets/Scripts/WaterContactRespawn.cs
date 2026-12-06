@@ -10,12 +10,18 @@ public class WaterContactRespawn : MonoBehaviour
     [Range(0.02f, 0.5f)] public float maximumSweepStep = 0.15f;
     private PlayerMovement player;
     private CharacterController controller;
+    private PlayerSoundEffects sounds;
     private Vector3 previousBottom, previousTop;
     private float previousRadius, ignoreUntil;
     private bool hasPrevious;
     private bool warnedMissingManager;
 
-    private void Awake() { player = GetComponent<PlayerMovement>(); controller = GetComponent<CharacterController>(); }
+    private void Awake()
+    {
+        player = GetComponent<PlayerMovement>();
+        controller = GetComponent<CharacterController>();
+        sounds = GetComponent<PlayerSoundEffects>();
+    }
     private void OnEnable() { hasPrevious = false; }
 
     private void Capsule(out Vector3 bottom, out Vector3 top, out float radius)
@@ -64,6 +70,9 @@ public class WaterContactRespawn : MonoBehaviour
                     if (!surface.TouchesCapsule(Vector3.Lerp(previousBottom, bottom, t), Vector3.Lerp(previousTop, top, t),
                         Mathf.Lerp(previousRadius, radius, t), pose, time)) continue;
                     ignoreUntil = Time.time + Mathf.Max(0f, respawnGraceSeconds);
+                    // Splash plays as a 2D sound on the player, so it is still heard after the respawn teleport.
+                    if (sounds == null) sounds = GetComponent<PlayerSoundEffects>();
+                    if (sounds != null) sounds.PlaySplash();
                     bool handled = CheckpointManager.Instance != null && CheckpointManager.Instance.HandleWaterDeath(player);
                     if (!handled)
                     {

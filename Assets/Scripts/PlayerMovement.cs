@@ -97,12 +97,26 @@ public class PlayerMovement : MonoBehaviour
     [SerializeField, Min(0.05f)] private float walkingStepInterval = 0.7f;
     [SerializeField, Min(0.05f)] private float runningStepInterval = 0.35f;
 
+    [Header("Sound fading")]
+    [Tooltip("Seconds for footstep and rail sounds to fade in when they start.")]
+    [SerializeField, Min(0f)] private float soundFadeInTime = 0.08f;
+    [Tooltip("Seconds for footstep and rail sounds to fade out when they stop, instead of cutting off.")]
+    [SerializeField, Min(0f)] private float soundFadeOutTime = 0.2f;
+
     [Header("Jumping")]
+    [Tooltip("Plays the landing thump.")]
     [SerializeField] private AudioSource jumpingAudioSource;
+    [Tooltip("The landing thump only plays if the footstep sound has been silent at least this long, in seconds.")]
+    [SerializeField, Min(0f)] private float footstepSilenceBeforeLanding = 0.2f;
+    [Tooltip("The landing thump only plays after the player has moved at least this far since the last thump, in metres.")]
+    [SerializeField, Min(0f)] private float minimumMoveBetweenLandings = 3f;
+    [Tooltip("The landing thump only plays after being in the air at least this long, in seconds.")]
+    [SerializeField, Min(0f)] private float minimumLandingAirTime = 0.3f;
 
-   
-
-private float footstepTimer;
+    private float footstepTimer;
+    private float footstepBaseVolume = 1f, railBaseVolume = 1f;
+    private float airTime, footstepSilentTime, distanceSinceLanding;
+    private Vector3 lastTrackedPosition;
 
     public MovementMode Mode { get; private set; } = MovementMode.Air;
     public float Speed => Vector3.ProjectOnPlane(velocity, Vector3.up).magnitude;
@@ -169,7 +183,10 @@ private float footstepTimer;
         {
             railSlidingAudioSource = gameObject.AddComponent<AudioSource>();
         }
-        
+        // Remember the volumes set in the Inspector; fades go between 0 and these.
+        if (footstepAudioSource != null) footstepBaseVolume = footstepAudioSource.volume;
+        if (railSlidingAudioSource != null) railBaseVolume = railSlidingAudioSource.volume;
+
 
         if (tether == null) tether = gameObject.AddComponent<RopeTether>();
         if (playerCamera == null) playerCamera = GetComponentInChildren<Camera>();
@@ -183,6 +200,8 @@ private float footstepTimer;
         cameraStartLocal = playerCamera.transform.localPosition;
         spawnPosition = transform.position;
         spawnRotation = transform.rotation;
+        ResetLandingTracking();
+        distanceSinceLanding = minimumMoveBetweenLandings; // The very first real landing may thump.
         if (transform.lossyScale != Vector3.one)
             Debug.LogWarning("Keep Player and its parents at scale (1,1,1).", this);
     }
@@ -226,53 +245,95 @@ private float footstepTimer;
             jumpPressed = slidePressed = false;
         }
         UpdateFootsteps(dt);
-        UpdateRailAudio();
+        UpdateRailAudio(dt);
         UpdateCamera(dt);
     }
 
     private void UpdateFootsteps(float dt){
-        if(footstepAudioSource ==  null || footstepAudioSource.clip == null){
-            return;
-        }
-
         bool isWalking =
         grounded &&
         Mode == MovementMode.Ground &&
         moveInput.sqrMagnitude > 0.01f &&
         Speed > 0.1f;
 
-        if(isWalking){
-            if(!footstepAudioSource.isPlaying){
-                footstepAudioSource.loop = true;
-                footstepAudioSource.Play();
+        // How long the footsteps have been off (fading out counts as off); used by the landing thump.
+        bool footstepsOn = isWalking && footstepAudioSource != null && footstepAudioSource.clip != null;
+        if (footstepsOn) footstepSilentTime = 0f;
+        else footstepSilentTime += dt;
+
+        FadeLoop(footstepAudioSource, footstepBaseVolume, isWalking, dt);
+    }
+
+    private void UpdateRailAudio(float dt){
+        bool isSlidingOnRail = Mode == MovementMode.Rail && rail != null;
+        FadeLoop(railSlidingAudioSource, railBaseVolume, isSlidingOnRail, dt);
+    }
+
+    // Starts a looping sound at volume 0 and fades it up, and fades it down before
+    // stopping it, so it never cuts in or out abruptly. If the sound is asked to play
+    // again while it is still fading out, it fades back up without restarting the clip.
+    private void FadeLoop(AudioSource source, float baseVolume, bool shouldPlay, float dt)
+    {
+        if (source == null || source.clip == null) return;
+        if (shouldPlay)
+        {
+            if (!source.isPlaying)
+            {
+                source.loop = true;
+                source.volume = 0f;
+                source.Play();
             }
+            source.volume = soundFadeInTime <= 0f ? baseVolume :
+                Mathf.MoveTowards(source.volume, baseVolume, baseVolume / soundFadeInTime * dt);
         }
-        else{
-            if(footstepAudioSource.isPlaying){
-                footstepAudioSource.Stop();
+        else if (source.isPlaying)
+        {
+            source.volume = soundFadeOutTime <= 0f ? 0f :
+                Mathf.MoveTowards(source.volume, 0f, baseVolume / soundFadeOutTime * dt);
+            if (source.volume <= 0.0001f)
+            {
+                source.Stop();
+                source.volume = baseVolume;
             }
         }
     }
 
-    private void UpdateRailAudio(){
-        if(railSlidingAudioSource == null){
+    // Landing thump. Plays only when ALL of these are true:
+    //  - the player just touched the ground after a real stretch in the air,
+    //  - the footstep sound is not playing and has been quiet for a moment,
+    //  - the player has moved far enough since the last thump.
+    // Walking over small objects keeps the footsteps going, so it stays quiet.
+    private void UpdateLandingSound(bool wasGrounded, float dt)
+    {
+        distanceSinceLanding += Vector3.Distance(transform.position, lastTrackedPosition);
+        lastTrackedPosition = transform.position;
+        if (grounded)
+        {
+            bool footstepsQuiet = footstepSilentTime >= footstepSilenceBeforeLanding;
+            if (!wasGrounded && jumpingAudioSource != null && footstepsQuiet &&
+                airTime >= minimumLandingAirTime &&
+                distanceSinceLanding >= minimumMoveBetweenLandings)
+            {
+                // PlayOneShot lets a thump finish even if another one starts.
+                if (jumpingAudioSource.clip != null) jumpingAudioSource.PlayOneShot(jumpingAudioSource.clip);
+                distanceSinceLanding = 0f;
+            }
+            airTime = 0f;
             return;
         }
-        bool isSlidingOnRail = Mode == MovementMode.Rail && rail != null;
-
-        if(isSlidingOnRail){
-            if(!railSlidingAudioSource.isPlaying){
-                railSlidingAudioSource.loop = true;
-                railSlidingAudioSource.Play();
-            }
-        }
-        else{
-            if(railSlidingAudioSource.isPlaying){
-                railSlidingAudioSource.Stop();
-            }
-        }
+        bool attached = Mode == MovementMode.Ladder || Mode == MovementMode.Rail ||
+                        Mode == MovementMode.WallRun || Mode == MovementMode.Grapple;
+        if (attached) { airTime = 0f; return; }
+        airTime += dt;
     }
-    
+
+    // Call after a teleport so the jump in position is not counted as movement.
+    private void ResetLandingTracking()
+    {
+        airTime = 0f;
+        lastTrackedPosition = transform.position;
+    }
+
 
     private void SetFreeFly(bool enabled, bool forceExit = false)
     {
@@ -319,6 +380,7 @@ private float footstepTimer;
         velocity = Vector3.zero;
         wallTime = wallJumpGrace = wallExitControlTimer = 0f;
         jumpHeld = jumpPressed = slidePressed = grapplePressed = false;
+        ResetLandingTracking();
         GetComponent<WaterContactRespawn>()?.ResetContactHistory();
         CheckpointManager.Instance?.NotifyTeleport(this);
     }
@@ -349,7 +411,7 @@ private float footstepTimer;
             controls = false;
         }
         else if (!controls && Application.isFocused && mouse != null && mouse.leftButton.wasPressedThisFrame)
-            SetCursorLocked(true); 
+            SetCursorLocked(true);
         if (!controls)
         {
             ClearLandingSlide();
@@ -385,10 +447,8 @@ private float footstepTimer;
         bool wasGrounded = grounded;
         grounded = ProbeGround(out RaycastHit ground) && groundIgnoreTime <= 0f &&
                    Vector3.Dot(velocity, ground.normal) <= 1f;
-        
-        if(!wasGrounded && grounded && jumpingAudioSource !=null){
-            jumpingAudioSource.Play();
-        }
+
+        UpdateLandingSound(wasGrounded, dt);
         if (grounded) { wallTime = 0f; wallJumpGrace = 0f; wallExitControlTimer = 0f; }
 
         ladderCooldown = Mathf.Max(0f, ladderCooldown - dt);
@@ -451,7 +511,7 @@ private float footstepTimer;
             sliding = false;
             SetCrouched(false);
             velocity.y = Mathf.Sqrt(jumpHeight * -2f * gravity);
-			
+
             grounded = false;
             groundIgnoreTime = 0.15f;
         }
@@ -469,7 +529,7 @@ private float footstepTimer;
                 steering = Vector3.ProjectOnPlane(steering, velocity.normalized);
             velocity += steering * (slideSteering * dt);
             velocity = Vector3.MoveTowards(velocity, Vector3.zero, slideFriction * dt);
-			
+
             velocity = Vector3.ClampMagnitude(velocity, maximumSpeed);
             MoveBody(velocity * dt + Vector3.down * (3f * dt));
             if (slideTime > 0.35f && velocity.magnitude < 3f) sliding = false;
@@ -493,7 +553,7 @@ private float footstepTimer;
             velocity += Vector3.up * gravity * dt;
         }
         velocity = Vector3.ClampMagnitude(velocity, maximumSpeed);
-		
+
         MoveBody(velocity * dt + (grounded ? Vector3.down * (3f * dt) : Vector3.zero));
     }
 
@@ -940,20 +1000,20 @@ private float footstepTimer;
         wallTime += dt;
         wallJumpGrace = 0.2f;
         wallNormal = normal;
-		
+
         Vector3 along = Vector3.Cross(normal, Vector3.up).normalized;
         Vector3 reference = velocity.sqrMagnitude > 1f ? velocity : transform.forward;
-		
+
         if (Vector3.Dot(along, reference) < 0f) along = -along;
 
         float speed = Mathf.Max(wallRunSpeed, Vector3.ProjectOnPlane(velocity, Vector3.up).magnitude);
         float y = entering ? Mathf.Clamp(velocity.y, -1f, 2f) : velocity.y;
-		
+
         y = Mathf.Max(y - wallRunGravity * dt, -3f);
         velocity = along * Mathf.Min(speed, maximumSpeed) + Vector3.up * y;
         wallTravelDirection = along;
         wallTravelSpeed = Mathf.Min(speed, maximumSpeed);
-		
+
         MoveBody(velocity * dt - normal * (4f * dt));
     }
 
@@ -1250,6 +1310,7 @@ private float footstepTimer;
         wallTravelDirection = wallNormal = Vector3.zero;
         wallSide = 0;
         railCooldown = 0.3f;
+        ResetLandingTracking();
         playerCamera.transform.localPosition = cameraStartLocal;
         playerCamera.transform.localRotation = Quaternion.identity;
         var waterContact = GetComponent<WaterContactRespawn>();

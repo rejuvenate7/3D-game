@@ -1,9 +1,13 @@
 using System.Collections.Generic;
+using System.Diagnostics;
 using UnityEngine;
+using Debug = UnityEngine.Debug;
 
 // Captures obstacle entry/exit intervals at spawn. Holes recover a finite
 // distance beyond each obstacle. CPU contact and HLSL share the same recovery math.
 // Scene geometry is sampled at spawn, not every frame. No layer setup required.
+// The sampling can be spread over several frames (BeginInitialize + Step) so a
+// wave spawn never freezes the game.
 [DisallowMultipleComponent]
 public sealed class WaveCoverMask : MonoBehaviour
 {
@@ -28,10 +32,28 @@ public sealed class WaveCoverMask : MonoBehaviour
     private int columns, rows;
     private Renderer targetRenderer;
     private MaterialPropertyBlock properties;
+    // Progressive build state.
+    private Vector3 buildRight, buildVertical;
+    private float buildBackstep, buildRayLength;
+    private int nextRow;
+    private bool building;
+    private readonly Stopwatch stopwatch = new Stopwatch();
     public bool Ready { get; private set; }
+    public bool Building => building;
     public Vector2 CellSize { get; private set; }
 
+    // Old all-at-once API, kept for compatibility. This does the whole build in one frame.
     public bool Initialize(WaterHazardSurface surface, float travelDistance, float cellSize,
+        int maximumCells, float minimumVerticalOffset, float maximumVerticalOffset,
+        float refillDistance = 4f, float refillSoftness = 1f)
+    {
+        if (!BeginInitialize(surface, travelDistance, cellSize, maximumCells, minimumVerticalOffset,
+                maximumVerticalOffset, refillDistance, refillSoftness)) return false;
+        return Step(float.PositiveInfinity);
+    }
+
+    // Validates and prepares the build. Cheap: no raycasts happen here.
+    public bool BeginInitialize(WaterHazardSurface surface, float travelDistance, float cellSize,
         int maximumCells, float minimumVerticalOffset, float maximumVerticalOffset,
         float refillDistance = 4f, float refillSoftness = 1f)
     {
@@ -82,42 +104,72 @@ public sealed class WaveCoverMask : MonoBehaviour
         if (CellSize.x > cellSize * 1.5f || CellSize.y > cellSize * 1.5f)
             Debug.LogWarning("Wave cover uses cells of " + CellSize + " metres to respect Maximum Cover Cells. " +
                 "Smaller cover may be missed; reduce wave size or increase the budget.", this);
-        depths = new Vector2[columns * rows * IntervalSlots];
-        for (int i = 0; i < depths.Length; i++) depths[i] = new Vector2(EmptyDepth, EmptyDepth);
-        float backstep = amplitude + surface.wallThickness + 1f;
-        float rayLength = Mathf.Max(0f, travelDistance) + backstep + amplitude + 1f;
+        depths = new Vector2[columns * rows * IntervalSlots]; // Rows are filled with "empty" as they are sampled.
+        buildBackstep = amplitude + surface.wallThickness + 1f;
+        buildRayLength = Mathf.Max(0f, travelDistance) + buildBackstep + amplitude + 1f;
+        buildRight = right;
+        buildVertical = vertical;
+        nextRow = 0;
+        building = true;
         Physics.SyncTransforms();
+        return true;
+    }
+
+    // Samples rows until the time budget (milliseconds) is used up.
+    // Returns true once the mask is finished and applied to the wave.
+    public bool Step(float budgetMilliseconds)
+    {
+        if (Ready) return true;
+        if (!building) return false;
+        stopwatch.Restart();
         // Closed meshes normally work from either approach. Also detect single-sided
         // scenery consistently, regardless of which way a wave approaches its faces.
         bool oldBackfaces = Physics.queriesHitBackfaces;
         Physics.queriesHitBackfaces = true;
         try
         {
-            for (int y = 0; y < rows; y++)
+            while (nextRow < rows)
+            {
+                int y = nextRow++;
+                for (int slot = 0; slot < IntervalSlots; slot++)
+                {
+                    int start = (slot * rows + y) * columns;
+                    for (int x = 0; x < columns; x++) depths[start + x] = new Vector2(EmptyDepth, EmptyDepth);
+                }
                 for (int x = 0; x < columns; x++)
                 {
-                    Vector3 point = origin + right * ((x + 0.5f) * CellSize.x)
-                                          + vertical * ((y + 0.5f) * CellSize.y);
-                    Vector3 rayOrigin = point - direction * backstep;
-                    int count = Physics.RaycastNonAlloc(rayOrigin, direction, hits, rayLength, ~0, QueryTriggerInteraction.Ignore);
+                    Vector3 point = origin + buildRight * ((x + 0.5f) * CellSize.x)
+                                          + buildVertical * ((y + 0.5f) * CellSize.y);
+                    Vector3 rayOrigin = point - direction * buildBackstep;
+                    int count = Physics.RaycastNonAlloc(rayOrigin, direction, hits, buildRayLength, ~0, QueryTriggerInteraction.Ignore);
                     intervals.Clear();
                     if (count == hits.Length)
                     {
-                        RaycastHit[] all = Physics.RaycastAll(rayOrigin, direction, rayLength, ~0, QueryTriggerInteraction.Ignore);
-                        foreach (RaycastHit hit in all) AddInterval(hit, rayOrigin, backstep);
+                        RaycastHit[] all = Physics.RaycastAll(rayOrigin, direction, buildRayLength, ~0, QueryTriggerInteraction.Ignore);
+                        foreach (RaycastHit hit in all) AddInterval(hit, rayOrigin, buildBackstep);
                     }
                     else
                     {
-                        for (int i = 0; i < count; i++) AddInterval(hits[i], rayOrigin, backstep);
+                        for (int i = 0; i < count; i++) AddInterval(hits[i], rayOrigin, buildBackstep);
                     }
                     StoreIntervals(x, y);
                 }
+                if (stopwatch.Elapsed.TotalMilliseconds >= budgetMilliseconds) break;
+            }
         }
         finally
         {
             Physics.queriesHitBackfaces = oldBackfaces;
-            blockerCache.Clear();
         }
+        if (nextRow < rows) return false;
+        FinishBuild();
+        return true;
+    }
+
+    private void FinishBuild()
+    {
+        building = false;
+        blockerCache.Clear();
         depthTexture = new Texture2D(columns, rows * IntervalSlots, TextureFormat.RGFloat, false, true);
         depthTexture.name = "Wave obstacle entry-exit atlas (runtime)";
         depthTexture.wrapMode = TextureWrapMode.Clamp;
@@ -127,7 +179,6 @@ public sealed class WaveCoverMask : MonoBehaviour
         properties = new MaterialPropertyBlock();
         Ready = true;
         ApplyProperties();
-        return true;
     }
 
     private void AddInterval(RaycastHit hit, Vector3 rayOrigin, float backstep)
@@ -263,6 +314,8 @@ public sealed class WaveCoverMask : MonoBehaviour
     private void Release()
     {
         Ready = false;
+        building = false;
+        blockerCache.Clear();
         if (depthTexture != null) Destroy(depthTexture);
         depthTexture = null; depths = null;
     }
