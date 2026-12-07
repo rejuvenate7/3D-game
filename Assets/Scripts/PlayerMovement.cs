@@ -114,6 +114,10 @@ public class PlayerMovement : MonoBehaviour
     [SerializeField, Min(0f)] private float minimumLandingAirTime = 0.3f;
 
     private float footstepTimer;
+    // Raised by Launch() (cannons) so a big launch is not clamped to Maximum Speed. Cleared on landing.
+    private float launchSpeedLimit;
+    private float MaxSpeed => Mathf.Max(maximumSpeed, launchSpeedLimit);
+    public float Gravity => gravity;
     private float footstepBaseVolume = 1f, railBaseVolume = 1f;
     private float airTime, footstepSilentTime, distanceSinceLanding;
     private Vector3 lastTrackedPosition;
@@ -449,7 +453,9 @@ public class PlayerMovement : MonoBehaviour
                    Vector3.Dot(velocity, ground.normal) <= 1f;
 
         UpdateLandingSound(wasGrounded, dt);
-        if (grounded) { wallTime = 0f; wallJumpGrace = 0f; wallExitControlTimer = 0f; }
+        if (grounded) { wallTime = 0f; wallJumpGrace = 0f; wallExitControlTimer = 0f; launchSpeedLimit = 0f; }
+        if (Mode == MovementMode.Ladder || Mode == MovementMode.Rail || Mode == MovementMode.Grapple ||
+            Mode == MovementMode.WallRun) launchSpeedLimit = 0f;
 
         ladderCooldown = Mathf.Max(0f, ladderCooldown - dt);
         if (SimulateLadder(dt)) return;
@@ -530,7 +536,7 @@ public class PlayerMovement : MonoBehaviour
             velocity += steering * (slideSteering * dt);
             velocity = Vector3.MoveTowards(velocity, Vector3.zero, slideFriction * dt);
 
-            velocity = Vector3.ClampMagnitude(velocity, maximumSpeed);
+            velocity = Vector3.ClampMagnitude(velocity, MaxSpeed);
             MoveBody(velocity * dt + Vector3.down * (3f * dt));
             if (slideTime > 0.35f && velocity.magnitude < 3f) sliding = false;
             return;
@@ -552,7 +558,7 @@ public class PlayerMovement : MonoBehaviour
                 Accelerate(WishDirection.normalized, moveSpeed * moveInput.magnitude, airAcceleration, dt);
             velocity += Vector3.up * gravity * dt;
         }
-        velocity = Vector3.ClampMagnitude(velocity, maximumSpeed);
+        velocity = Vector3.ClampMagnitude(velocity, MaxSpeed);
 
         MoveBody(velocity * dt + (grounded ? Vector3.down * (3f * dt) : Vector3.zero));
     }
@@ -1310,11 +1316,43 @@ public class PlayerMovement : MonoBehaviour
         wallTravelDirection = wallNormal = Vector3.zero;
         wallSide = 0;
         railCooldown = 0.3f;
+        launchSpeedLimit = 0f;
         ResetLandingTracking();
         playerCamera.transform.localPosition = cameraStartLocal;
         playerCamera.transform.localRotation = Quaternion.identity;
         var waterContact = GetComponent<WaterContactRespawn>();
         if (waterContact != null) waterContact.GrantRespawnGrace(waterContact.respawnGraceSeconds);
+        CheckpointManager.Instance?.NotifyTeleport(this);
+    }
+
+    // Teleports the player to a point (feet position) and fires them with the given velocity.
+    // Used by Cannon. The normal Maximum Speed is lifted until the player lands or grabs something.
+    public void Launch(Vector3 feetPosition, Vector3 launchVelocity)
+    {
+        if (controller == null || IsFreeFlying) return;
+        ClearLandingSlide();
+        StopLadder();
+        EndGrapple();
+        rail = null;
+        aimPoint = null;
+        sliding = grounded = false;
+        controller.enabled = false;
+        SetCrouched(false);
+        Vector3 flat = Vector3.ProjectOnPlane(launchVelocity, Vector3.up);
+        Quaternion facing = flat.sqrMagnitude > 0.01f ? Quaternion.LookRotation(flat.normalized, Vector3.up) : transform.rotation;
+        transform.SetPositionAndRotation(feetPosition, facing);
+        controller.enabled = true;
+        velocity = launchVelocity;
+        launchSpeedLimit = launchVelocity.magnitude;
+        Mode = MovementMode.Air;
+        groundIgnoreTime = 0.25f;
+        wallTime = wallJumpGrace = wallExitControlTimer = 0f;
+        wallCooldown = railCooldown = 0.35f;
+        ladderCooldown = 0.35f;
+        jumpPressed = slidePressed = grapplePressed = false;
+        ResetLandingTracking();
+        // Do not treat the teleport as movement through water or checkpoints.
+        GetComponent<WaterContactRespawn>()?.ResetContactHistory();
         CheckpointManager.Instance?.NotifyTeleport(this);
     }
 

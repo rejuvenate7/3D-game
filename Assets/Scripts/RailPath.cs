@@ -2,6 +2,9 @@ using System.Collections.Generic;
 using UnityEngine;
 
 
+// SelectionBase: clicking any rail segment in the Scene view selects this whole rail
+// (the object that owns the points), so duplicating it copies the full rail.
+[SelectionBase]
 [DisallowMultipleComponent]
 public class RailPath : MonoBehaviour
 {
