@@ -29,11 +29,15 @@ public class RunTimer : MonoBehaviour
         IsRunning = HasStarted = hasBeenInsideSpawn = false;
         stoppedAt = startedAt = 0d;
     }
+    // Fired with the finish time whenever a run is completed (used by the leaderboard).
+    public static event Action<double> RunFinished;
+
     public void RecordFinish()
     {
         LastFinishedSeconds = ElapsedSeconds;
         HasFinishedRun = true;
         ResetTimer();
+        RunFinished?.Invoke(LastFinishedSeconds);
     }
     public static string Format(double seconds)
     {
