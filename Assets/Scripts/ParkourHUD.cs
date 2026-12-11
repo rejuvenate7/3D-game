@@ -1,35 +1,103 @@
 using UnityEngine;
 
+// Minimal HUD: a health bar in the top left and the current run's time in the top right.
+// The timer shows 00:00.00 until a run starts. Pop-up messages (waves,
+// "Press E" prompts, leaderboard) still appear in the middle near the top.
 [RequireComponent(typeof(PlayerMovement))]
 public class ParkourHUD : MonoBehaviour
 {
+    [Header("Health bar (top left)")]
+    [Tooltip("Size multiplier for the health bar.")]
+    [Range(0.25f, 4f)] public float healthBarScale = 1f;
+    [Tooltip("Gap from the screen edges, in pixels (scaled with the bar).")]
+    [Min(0f)] public float healthBarMargin = 16f;
+
+    [Header("Run timer (top right)")]
+    [Tooltip("Size multiplier for the timer text.")]
+    [Range(0.25f, 4f)] public float timerScale = 1f;
+    [Min(0f)] public float timerMargin = 16f;
+    public Color timerColor = Color.white;
+
     private PlayerMovement player;
     private GUIStyle announcementStyle;
-    private GUIStyle runStyle;
+    private GUIStyle timerStyle;
     private PlayerHealth health;
     private RunTimer timer;
+    private static readonly Color Shadow = new Color(0f, 0f, 0f, 0.75f);
+
     private void Awake()
     {
         player = GetComponent<PlayerMovement>();
         health = GetComponent<PlayerHealth>();
         timer = GetComponent<RunTimer>();
     }
+
     private void OnGUI()
     {
+        // Hidden while the player is frozen (for example on the title screen).
         if (player == null || !player.isActiveAndEnabled) return;
-        Color previous = GUI.color;
-        GUI.color = player.CanGrapple ? Color.cyan : Color.white;
-        GUI.Label(new Rect(Screen.width * 0.5f - 4f, Screen.height * 0.5f - 10f, 20f, 25f), "+");
-        GUI.color = Color.white;
-        GUI.Box(new Rect(10f, 10f, 540f, 75f), "");
-        GUI.Label(new Rect(20f, 15f, 520f, 25f), player.Mode + "   |   " + player.Speed.ToString("F1") + " m/s" +
-                  (player.IsGrappling ? "   |   Rope: " + player.RopeLength.ToString("F1") + " m" : ""));
-        GUI.Label(new Rect(20f, 38f, 520f, 25f), "WASD move | Space jump / hold to wall run | C slide");
-        GUI.Label(new Rect(20f, 58f, 520f, 25f), "E attach | E / Space release | WASD swing | Esc cursor");
-        GUI.color = previous;
+        DrawHealthBar();
+        DrawRunTimer();
         DrawWaterAnnouncements();
-        DrawRunStatus();
     }
+
+    private void DrawHealthBar()
+    {
+        if (health == null) health = GetComponent<PlayerHealth>();
+        if (health == null) return;
+        // Base size is relative to the screen height so it looks the same at any resolution.
+        float unit = Screen.height / 1080f * healthBarScale;
+        float width = 320f * unit, height = 26f * unit, border = Mathf.Max(1f, 3f * unit);
+        float margin = healthBarMargin * unit;
+        Rect outer = new Rect(margin, margin, width, height);
+        Color previous = GUI.color;
+        // Dark frame, empty track, then the fill (red when low, green when full).
+        GUI.color = new Color(0f, 0f, 0f, 0.7f);
+        GUI.DrawTexture(outer, Texture2D.whiteTexture);
+        Rect inner = new Rect(outer.x + border, outer.y + border, outer.width - border * 2f, outer.height - border * 2f);
+        GUI.color = new Color(0.15f, 0.15f, 0.15f, 0.9f);
+        GUI.DrawTexture(inner, Texture2D.whiteTexture);
+        GUI.color = Color.Lerp(new Color(0.9f, 0.15f, 0.15f), new Color(0.2f, 0.85f, 0.3f), health.Fraction);
+        GUI.DrawTexture(new Rect(inner.x, inner.y, inner.width * health.Fraction, inner.height), Texture2D.whiteTexture);
+        // Soft highlight on the top half for a bit of depth.
+        GUI.color = new Color(1f, 1f, 1f, 0.12f);
+        GUI.DrawTexture(new Rect(inner.x, inner.y, inner.width * health.Fraction, inner.height * 0.45f), Texture2D.whiteTexture);
+        GUI.color = previous;
+    }
+
+    private void DrawRunTimer()
+    {
+        if (timer == null) timer = GetComponent<RunTimer>();
+        // Always shown while playing (hidden on the title screen). Reads 00:00.00 at spawn until the run starts.
+        if (timer == null) return;
+        if (timerStyle == null)
+            timerStyle = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.UpperRight, fontStyle = FontStyle.Bold, wordWrap = false };
+        float unit = Screen.height / 1080f * timerScale;
+        timerStyle.fontSize = Mathf.Max(8, Mathf.RoundToInt(44f * unit));
+        float margin = timerMargin * unit;
+        string text = RunTimer.Format(timer.IsRunning ? timer.ElapsedSeconds : 0d);
+        float shadow = Mathf.Max(1f, 2.5f * unit);
+        // Fixed-width layout like a digital clock: every digit gets the same slot width,
+        // so the timer never shifts as the numbers change. Laid out from the right edge.
+        timerStyle.alignment = TextAnchor.UpperCenter;
+        float digitWidth = 0f;
+        for (char c = '0'; c <= '9'; c++)
+            digitWidth = Mathf.Max(digitWidth, timerStyle.CalcSize(new GUIContent(c.ToString())).x);
+        float lineHeight = timerStyle.fontSize * 1.5f;
+        float x = Screen.width - margin;
+        for (int i = text.Length - 1; i >= 0; i--)
+        {
+            string character = text[i].ToString();
+            float slot = char.IsDigit(text[i]) ? digitWidth : timerStyle.CalcSize(new GUIContent(character)).x;
+            x -= slot;
+            Rect cell = new Rect(x, margin, slot, lineHeight);
+            timerStyle.normal.textColor = Shadow;
+            GUI.Label(new Rect(cell.x + shadow, cell.y + shadow, cell.width, cell.height), character, timerStyle);
+            timerStyle.normal.textColor = timerColor;
+            GUI.Label(cell, character, timerStyle);
+        }
+    }
+
     private void DrawWaterAnnouncements()
     {
         WaterAnnouncements.Prune();
@@ -59,37 +127,5 @@ public class ParkourHUD : MonoBehaviour
             y += height;
         }
         GUI.color = original;
-    }
-    private void DrawRunStatus()
-    {
-        if (health == null) health = GetComponent<PlayerHealth>();
-        if (timer == null) timer = GetComponent<RunTimer>();
-        if (runStyle == null)
-            runStyle = new GUIStyle(GUI.skin.label) { fontSize = 20, fontStyle = FontStyle.Bold,
-                alignment = TextAnchor.MiddleCenter, wordWrap = true };
-        Color previous = GUI.color;
-        float width = Mathf.Min(330f, Screen.width - 20f);
-        // Below the original controls panel, so narrow Game views do not overlap it.
-        Rect panel = new Rect(10f, 92f, width, timer != null && timer.HasFinishedRun ? 142f : 115f);
-        GUI.color = Color.white;
-        GUI.Box(panel, "");
-        string elapsed = timer != null ? RunTimer.Format(timer.ElapsedSeconds) : "00:00.00";
-        runStyle.normal.textColor = Color.white;
-        GUI.Label(new Rect(panel.x + 5f, panel.y + 4f, width - 10f, 30f), "Time  " + elapsed, runStyle);
-        string state = timer != null && timer.IsRunning ? "Run in progress" : "Leave the spawn area to start";
-        GUI.Label(new Rect(panel.x + 5f, panel.y + 35f, width - 10f, 22f), state);
-        if (health != null)
-        {
-            GUI.Label(new Rect(panel.x + 5f, panel.y + 59f, width - 10f, 22f),
-                "Health: " + health.currentHealth.ToString("0.#") + " / " + health.totalHealth.ToString("0.#"));
-            GUI.color = new Color(0.15f, 0.15f, 0.15f, 1f);
-            GUI.DrawTexture(new Rect(panel.x + 8f, panel.y + 84f, width - 16f, 10f), Texture2D.whiteTexture);
-            GUI.color = Color.Lerp(Color.red, Color.green, health.Fraction);
-            GUI.DrawTexture(new Rect(panel.x + 8f, panel.y + 84f, (width - 16f) * health.Fraction, 10f), Texture2D.whiteTexture);
-        }
-        GUI.color = Color.white;
-        if (timer != null && timer.HasFinishedRun)
-            GUI.Label(new Rect(panel.x + 5f, panel.y + 108f, width - 10f, 24f), "Last finish: " + RunTimer.Format(timer.LastFinishedSeconds));
-        GUI.color = previous;
     }
 }

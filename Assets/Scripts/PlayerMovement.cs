@@ -658,11 +658,10 @@ public class PlayerMovement : MonoBehaviour
         return true;
     }
 
+    // Ladder messages are no longer shown on screen.
     private void ShowLadderBlocked(string message)
     {
-        if (ladderBlockedMessage) return;
         ladderBlockedMessage = true;
-        WaterAnnouncements.Post(message, 3f);
     }
 
     private void IgnoreLadderColliders()
