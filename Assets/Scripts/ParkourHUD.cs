@@ -284,12 +284,17 @@ public class ParkourHUD : MonoBehaviour
             float height = Mathf.Max(48f, announcementStyle.CalcHeight(new GUIContent(text), width));
             Rect rect = new Rect((Screen.width - width) * 0.5f, y, width, height);
             float alpha = Mathf.Clamp01((messages[i].expiresAt - Time.unscaledTime) / 0.5f);
-            announcementStyle.normal.textColor = Color.black;
-            GUI.color = new Color(1f, 1f, 1f, original.a * alpha * 0.9f);
-            GUI.Label(new Rect(rect.x + 2f, rect.y + 2f, rect.width, rect.height), text, announcementStyle);
-            announcementStyle.normal.textColor = new Color(0.12f, 0.55f, 1f, 1f);
-            GUI.color = new Color(1f, 1f, 1f, original.a * alpha);
-            GUI.Label(rect, text, announcementStyle);
+            // Drawn as plain text (not a GUI label), so hovering the mouse over it changes nothing.
+            if (Event.current.type == EventType.Repaint)
+            {
+                GUIContent content = new GUIContent(text);
+                announcementStyle.normal.textColor = Color.black;
+                GUI.color = new Color(1f, 1f, 1f, original.a * alpha * 0.9f);
+                announcementStyle.Draw(new Rect(rect.x + 2f, rect.y + 2f, rect.width, rect.height), content, false, false, false, false);
+                announcementStyle.normal.textColor = new Color(0.12f, 0.55f, 1f, 1f);
+                GUI.color = new Color(1f, 1f, 1f, original.a * alpha);
+                announcementStyle.Draw(rect, content, false, false, false, false);
+            }
             y += height;
         }
         GUI.color = original;

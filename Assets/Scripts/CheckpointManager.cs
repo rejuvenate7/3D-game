@@ -137,14 +137,14 @@ public class CheckpointManager : MonoBehaviour
         if (!hasCheckpoint)
         {
             RestartRun();
-            WaterAnnouncements.Post("Run restarted — back to the start", 3f);
+            WaterAnnouncements.Post("You failed to reach the finish", 4f);
             return true;
         }
         float damage = Mathf.Max(0f, health.waterDeathDamage);
         if (health.TakeDamage(damage))
         {
             RestartRun();
-            WaterAnnouncements.Post("Out of health — back to the start", 4f);
+            WaterAnnouncements.Post("You failed to reach the finish", 4f);
         }
         else
         {
@@ -153,7 +153,7 @@ public class CheckpointManager : MonoBehaviour
             if (TryGetCheckpoint(out Vector3 position, out Quaternion rotation)) player.RespawnAt(position, rotation);
             else RespawnAtStart();
             GrantGrace();
-            WaterAnnouncements.Post("Water hit: -" + damage.ToString("0.#") + " HP — returning to " + CurrentCheckpointName, 3f);
+            WaterAnnouncements.Post("You died", 3f);
         }
         return true;
     }
