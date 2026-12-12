@@ -334,7 +334,10 @@ public class SnakePath : MonoBehaviour
         velocity.x = new ParticleSystem.MinMaxCurve(0f, 0f);
         velocity.y = new ParticleSystem.MinMaxCurve(rise * 0.6f, rise * 1.4f);
         velocity.z = new ParticleSystem.MinMaxCurve(0f, 0f);
+        // Unity requires all three orbital curves to use the same mode (two constants here).
+        velocity.orbitalX = new ParticleSystem.MinMaxCurve(0f, 0f);
         velocity.orbitalY = new ParticleSystem.MinMaxCurve(0.5f, 0.9f);
+        velocity.orbitalZ = new ParticleSystem.MinMaxCurve(0f, 0f);
         velocity.radial = new ParticleSystem.MinMaxCurve(-0.05f, 0.1f);
 
         // Wander a little, like drifting magic dust.

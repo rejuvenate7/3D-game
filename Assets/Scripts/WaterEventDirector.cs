@@ -68,6 +68,12 @@ public class WaterEventDirector : MonoBehaviour
     [Tooltip("Final part of the refill distance used to soften the returning water. Clamped to Refill Distance.")]
     [Min(0f)] public float coverRefillSoftness = 1f;
 
+    [Header("Wave look")]
+    [Tooltip("Keep every spawned wave's material settings (colours, foam, normals, reflections, shadows...) identical to the Ocean's material, live.")]
+    public bool matchOceanMaterial = true;
+    [Tooltip("Also copy the ocean's Gerstner wave shape (Wave A-D, speed, count). Off keeps the wave prefab's own motion, which the drowning check also uses.")]
+    public bool alsoMatchWaveShape = false;
+
     [Header("Respawn and HUD")]
     [Tooltip("Reset the ocean to its starting height, clear waves and restart the random timers on death.")]
     public bool resetHazardsOnDeath = true;
@@ -82,6 +88,7 @@ public class WaterEventDirector : MonoBehaviour
         public WaveCoverMask cover;
         public Renderer renderer;
         public bool ready;
+        public Material material; // This wave's own copy of the wave material (kept in sync with the ocean).
     }
     private readonly List<MovingWave> activeWaves = new List<MovingWave>();
     private readonly List<int> directions = new List<int>();
@@ -203,12 +210,12 @@ public class WaterEventDirector : MonoBehaviour
         for (int i = activeWaves.Count - 1; i >= 0; i--)
         {
             MovingWave wave = activeWaves[i];
-            if (wave.surface == null) { activeWaves.RemoveAt(i); continue; }
+            if (wave.surface == null) { ReleaseWave(wave); activeWaves.RemoveAt(i); continue; }
+            if (wave.material != null && matchOceanMaterial) SyncWaveMaterial(wave.material);
             if (!wave.ready) continue; // Still preparing: hidden and not moving.
             if (wave.remainingDistance <= 0f)
             {
-                wave.surface.gameObject.SetActive(false);
-                Destroy(wave.surface.gameObject);
+                ReleaseWave(wave);
                 activeWaves.RemoveAt(i);
                 continue;
             }
@@ -285,6 +292,16 @@ public class WaterEventDirector : MonoBehaviour
             return;
         }
         surface.transform.localScale = new Vector3(width / mesh.bounds.size.x, 1f, height / mesh.bounds.size.z);
+        // Give this wave its own material copy so it can follow the ocean's settings without
+        // changing the prefab's material asset.
+        Material waveMaterial = null;
+        Renderer spawnedRenderer = surface.GetComponent<Renderer>();
+        if (matchOceanMaterial && spawnedRenderer != null && spawnedRenderer.sharedMaterial != null)
+        {
+            waveMaterial = new Material(spawnedRenderer.sharedMaterial) { name = spawnedRenderer.sharedMaterial.name + " (matched to Ocean)" };
+            SyncWaveMaterial(waveMaterial);
+            spawnedRenderer.sharedMaterial = waveMaterial;
+        }
         WaveCoverMask cover = null;
         if (automaticWaveCover)
         {
@@ -303,6 +320,7 @@ public class WaterEventDirector : MonoBehaviour
                 Debug.LogError("Wave was cancelled because its cover mask could not initialize. See the preceding error.", this);
                 surface.gameObject.SetActive(false);
                 Destroy(surface.gameObject);
+                if (waveMaterial != null) Destroy(waveMaterial);
                 return;
             }
         }
@@ -313,7 +331,7 @@ public class WaterEventDirector : MonoBehaviour
         activeWaves.Add(new MovingWave {
             surface = surface, direction = -outward, speed = RandomPositive(waveSpeed, 0.01f), height = height,
             remainingDistance = Mathf.Max(1f, spawnDistance) * 2f + Mathf.Max(0f, despawnMargin),
-            cover = cover, renderer = waveRenderer, ready = ready
+            cover = cover, renderer = waveRenderer, ready = ready, material = waveMaterial
         });
         WaterAnnouncements.Post("A wave has spawned to the " + labels[choice], messageSeconds);
     }
@@ -373,14 +391,61 @@ public class WaterEventDirector : MonoBehaviour
     }
     private void ClearWaves()
     {
-        foreach (MovingWave wave in activeWaves)
+        foreach (MovingWave wave in activeWaves) ReleaseWave(wave);
+        activeWaves.Clear();
+    }
+    private void ReleaseWave(MovingWave wave)
+    {
+        if (wave.surface != null)
         {
-            if (wave.surface == null) continue;
             wave.surface.gameObject.SetActive(false);
             Destroy(wave.surface.gameObject);
         }
-        activeWaves.Clear();
+        if (wave.material != null) Destroy(wave.material);
+        wave.material = null;
     }
+
+    // Copies the ocean material's settings onto a wave's material copy. Wave-wall-only
+    // settings (the cover holes) are never touched; the wave shape is optional.
+    private void SyncWaveMaterial(Material target)
+    {
+        if (target == null || ocean == null) return;
+        Renderer oceanRenderer = ocean.GetComponent<Renderer>();
+        Material source = oceanRenderer != null ? oceanRenderer.sharedMaterial : null;
+        if (source == null || source == target) return;
+        Shader shader = source.shader;
+        int count = shader.GetPropertyCount();
+        for (int i = 0; i < count; i++)
+        {
+            string property = shader.GetPropertyName(i);
+            if (!alsoMatchWaveShape && IsWaveShapeProperty(property)) continue;
+            if (property.StartsWith("_WaveCover") || !target.HasProperty(property)) continue;
+            switch (shader.GetPropertyType(i))
+            {
+                case UnityEngine.Rendering.ShaderPropertyType.Color: target.SetColor(property, source.GetColor(property)); break;
+                case UnityEngine.Rendering.ShaderPropertyType.Vector: target.SetVector(property, source.GetVector(property)); break;
+                case UnityEngine.Rendering.ShaderPropertyType.Float:
+                case UnityEngine.Rendering.ShaderPropertyType.Range: target.SetFloat(property, source.GetFloat(property)); break;
+                case UnityEngine.Rendering.ShaderPropertyType.Int: target.SetInteger(property, source.GetInteger(property)); break;
+                case UnityEngine.Rendering.ShaderPropertyType.Texture:
+                    target.SetTexture(property, source.GetTexture(property));
+                    target.SetTextureScale(property, source.GetTextureScale(property));
+                    target.SetTextureOffset(property, source.GetTextureOffset(property));
+                    break;
+            }
+        }
+        // Feature toggles (foam, refraction, caustics, reflections, shadows...) are shader keywords.
+        foreach (var (keyword, _) in WaterQuality.KeywordToggles)
+        {
+            if (!alsoMatchWaveShape && (keyword == "_HAW_WAVES" || keyword == "_HAW_WAVE_DAMPING")) continue;
+            if (source.IsKeywordEnabled(keyword)) target.EnableKeyword(keyword); else target.DisableKeyword(keyword);
+        }
+    }
+    private static bool IsWaveShapeProperty(string property) =>
+        property == "_WavesEnabled" || property.StartsWith("_WaveA") || property.StartsWith("_WaveB") ||
+        property.StartsWith("_WaveC") && !property.StartsWith("_WaveCover") || property.StartsWith("_WaveD") ||
+        property == "_WaveCount" || property == "_WaveSpeed" || property == "_WaveFadeStart" || property == "_WaveFadeEnd" ||
+        property == "_WaveDampingEnabled" || property == "_WaveDampingDepth";
     private void OnValidate()
     {
         if (minimumOceanHeight > maximumOceanHeight)

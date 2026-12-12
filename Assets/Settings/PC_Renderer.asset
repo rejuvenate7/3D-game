@@ -51,7 +51,8 @@ MonoBehaviour:
   m_RendererFeatures:
   - {fileID: 7833122117494664109}
   - {fileID: -3064974833019838249}
-  m_RendererFeatureMap: ad6b866f10d7b46cd72057d8a00577d5
+  - {fileID: 4890180788629994375}
+  m_RendererFeatureMap: ad6b866f10d7b46cd72057d8a00577d587fbba998469dd43
   xrSystemData: {fileID: 0}
   postProcessData: {fileID: 11400000, guid: 41439944d30ece34e96484bdb6645b55, type: 2}
   m_AssetVersion: 3
@@ -80,6 +81,24 @@ MonoBehaviour:
   m_AccurateGbufferNormals: 0
   m_IntermediateTextureMode: 0
   m_TileOnlyMode: 0
+--- !u!114 &4890180788629994375
+MonoBehaviour:
+  m_ObjectHideFlags: 1
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3c1c34126d0c3824cb7e942eb35d4fa6, type: 3}
+  m_Name: PhysicallyBasedSkyURP
+  m_EditorClassIdentifier: PBSkyURP::PhysicallyBasedSkyURP
+  m_Active: 1
+  m_Shader: {fileID: 4800000, guid: cba92fa286f80234db50615beb33eab2, type: 3}
+  m_LutShader: {fileID: 4800000, guid: b2d9c6e519415af43a8d8e54c3ca5a4d, type: 3}
+  m_Precomputation: 0
+  m_FallbackSkyMaterial: {fileID: 2100000, guid: 7c6697a3d51c9324c8e9ad3284a1ac04, type: 2}
+  m_VolumetricCloudsMaterial: {fileID: 0}
 --- !u!114 &7833122117494664109
 MonoBehaviour:
   m_ObjectHideFlags: 1
@@ -99,9 +118,9 @@ MonoBehaviour:
     AfterOpaque: 0
     Source: 1
     NormalSamples: 1
-    Intensity: 0.4
+    Intensity: 1.5
     DirectLightingStrength: 0.25
-    Radius: 0.3
+    Radius: 0.4
     Samples: 1
     BlurQuality: 0
     Falloff: 100

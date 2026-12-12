@@ -12,7 +12,6 @@ Material:
   m_Parent: {fileID: 0}
   m_ModifiedSerializedProperties: 0
   m_ValidKeywords:
-  - _CLOUDS_AMBIENT_PROBE
   - _LOW_RESOLUTION_CLOUDS
   - _OUTPUT_CLOUDS_DEPTH
   - _PERCEPTUAL_BLENDING
@@ -121,7 +120,7 @@ Material:
     - _BumpScale: 1
     - _ClearCoatMask: 0
     - _ClearCoatSmoothness: 0
-    - _CloudNearPlane: 2988.1885
+    - _CloudNearPlane: 2977.2031
     - _Cull: 2
     - _Cutoff: 0.5
     - _DensityMultiplier: 0.082417995
@@ -130,7 +129,7 @@ Material:
     - _DstBlend: 0
     - _DstBlendAlpha: 0
     - _EarthCurvature: 0
-    - _EarthRadius: 1477805.9
+    - _EarthRadius: 6651000
     - _EnvironmentReflections: 1
     - _ErosionFactor: 0.8
     - _ErosionFactorCompensation: 1
@@ -142,8 +141,8 @@ Material:
     - _GlossMapScale: 0
     - _Glossiness: 0
     - _GlossyReflections: 0
-    - _HighestCloudAltitude: 1481887.5
-    - _LowestCloudAltitude: 1480805.9
+    - _HighestCloudAltitude: 6655081.5
+    - _LowestCloudAltitude: 6654000
     - _MaxStep: 24
     - _MaxStepSize: 135.2
     - _MediumWindSpeed: 1
@@ -174,7 +173,7 @@ Material:
     - _SunSize: 0.04
     - _SunSizeConvergence: 5
     - _Surface: 0
-    - _VerticalErosionWindDisplacement: -28.985891
+    - _VerticalErosionWindDisplacement: -0.97420514
     - _VerticalShapeNoiseOffset: 0
     - _VerticalShapeWindDisplacement: 0
     - _WorkflowMode: 1
@@ -189,7 +188,7 @@ Material:
     - _SkyTint: {r: 0.5, g: 0.5, b: 0.5, a: 1}
     - _SpecColor: {r: 0.19999996, g: 0.19999996, b: 0.19999996, a: 1}
     - _WindDirection: {r: -1, g: -0, b: 0, a: 0}
-    - _WindVector: {r: -19165.428, g: 0, b: 0, a: 0}
+    - _WindVector: {r: -644.1443, g: 0, b: 0, a: 0}
   m_BuildTextureStacks: []
   m_AllowLocking: 1
 --- !u!114 &4204168956660823475

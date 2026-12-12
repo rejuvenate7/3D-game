@@ -159,7 +159,11 @@ half4 WaterFrag(Varyings input) : SV_Target
     baseColor.rgb = lerp(baseColor.rgb, _HorizonColor.rgb, fresnel * _HorizonColor.a);
 
 #if defined(_HAW_RECEIVE_SHADOWS)
-    Light mainLight = GetMainLight(TransformWorldToShadowCoord(input.positionWS));
+    // Use URP's full overload (shadow coord + world position + shadow mask). Unlike the short
+    // GetMainLight(shadowCoord), it fades shadows out at the URP asset's Max Distance and ignores
+    // points beyond it, instead of reading leftover shadow-map data there (which showed up as
+    // stray dark lines on distant water that popped in and out as the camera moved).
+    Light mainLight = GetMainLight(TransformWorldToShadowCoord(input.positionWS), input.positionWS, half4(1, 1, 1, 1));
 #else
     Light mainLight = GetMainLight();
 #endif

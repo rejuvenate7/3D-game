@@ -549,7 +549,9 @@ public class VolumetricCloudsURP : ScriptableRendererFeature
         #if URP_PBSKY
             float4 planetCenterRad = visualEnvVolume.GetPlanetCenterRadius(camera.transform.position);
             float actualEarthRad = isVolumeActive ? planetCenterRad.w : Mathf.Lerp(1.0f, 0.025f, cloudsVolume.earthCurvature.value) * earthRad;
-            planetCenterRad = visualEnvVolume.renderingSpace.value == VisualEnvironment.RenderingSpace.World ? planetCenterRad : float4(0.0f, -actualEarthRad, 0.0f, actualEarthRad);
+            // Fix: only use the sky package's planet when its Visual Environment is actually set up.
+            // Otherwise keep the clouds' own planet (from Earth Curvature), so clouds don't vanish.
+            planetCenterRad = isVolumeActive && visualEnvVolume.renderingSpace.value == VisualEnvironment.RenderingSpace.World ? planetCenterRad : float4(0.0f, -actualEarthRad, 0.0f, actualEarthRad);
 
             cloudsMaterial.SetVector(planetCenterRadius, planetCenterRad);
         #else
