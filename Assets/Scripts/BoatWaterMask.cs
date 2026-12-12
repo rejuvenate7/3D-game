@@ -92,17 +92,46 @@ public class BoatWaterMask : MonoBehaviour
         meshRenderer.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
     }
 
-    // The lid sits just above the ocean surface and follows it as the water rises and falls.
-    private void UpdateLid()
+    // The lid starts just above the ocean surface, then stays fixed to the BOAT: it bobs, rises and falls
+    // exactly with the hull, so the mask and the boat can never drift apart.
+    private bool lidCaptured;
+    private float lidOffsetFromBoat, capturedLidAboveWater;
+
+    private float WaterY()
     {
-        if (material == null) return;
         if (ocean == null)
         {
             WaterEventDirector director = WaterEventDirector.Active != null ? WaterEventDirector.Active : FindFirstObjectByType<WaterEventDirector>();
             if (director != null && director.ocean != null) ocean = director.ocean.transform;
         }
-        float waterY = ocean != null ? ocean.position.y : GetComponent<MeshRenderer>().bounds.min.y;
-        material.SetFloat("_LidY", waterY + lidAboveWater);
+        return ocean != null ? ocean.position.y : GetComponent<MeshRenderer>().bounds.min.y;
+    }
+
+    private void Start()
+    {
+        // Runs before the boat starts bobbing, so this is the boat's resting height on the water.
+        if (Application.isPlaying) CaptureLid();
+    }
+
+    private void CaptureLid()
+    {
+        lidOffsetFromBoat = WaterY() + lidAboveWater - transform.position.y;
+        capturedLidAboveWater = lidAboveWater;
+        lidCaptured = true;
+    }
+
+    private void UpdateLid()
+    {
+        if (material == null) return;
+        if (!Application.isPlaying) { material.SetFloat("_LidY", WaterY() + lidAboveWater); return; }
+        if (!lidCaptured) CaptureLid();
+        // Changing the slider while playing moves the lid by the same amount.
+        if (!Mathf.Approximately(capturedLidAboveWater, lidAboveWater))
+        {
+            lidOffsetFromBoat += lidAboveWater - capturedLidAboveWater;
+            capturedLidAboveWater = lidAboveWater;
+        }
+        material.SetFloat("_LidY", transform.position.y + lidOffsetFromBoat);
     }
     private void LateUpdate() { if (mode == MaskMode.InsideOnly) UpdateLid(); }
 
