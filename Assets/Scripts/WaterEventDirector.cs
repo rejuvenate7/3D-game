@@ -47,6 +47,8 @@ public class WaterEventDirector : MonoBehaviour
     public bool fromNorth = true, fromEast = true, fromSouth = true, fromWest = true;
     [Tooltip("Move active walls vertically with the rising/descending ocean.")]
     public bool wavesFollowOceanHeight = true;
+    [Tooltip("Don't spawn new wave walls while a snake path is running. Walls already out keep going.")]
+    public bool noWavesDuringSnakePath = true;
     [Tooltip("Spawn each wave around the player's current position, so the player is always in the middle of its path " +
              "wherever they are on the map. Arena Center still sets which way is North.")]
     public bool spawnAroundPlayer = true;
@@ -193,7 +195,9 @@ public class WaterEventDirector : MonoBehaviour
 
         if (wallWaves && wavePrefab != null && Time.time >= nextWaveTime)
         {
-            if (activeWaves.Count < Mathf.Max(1, maximumActiveWaves)) SpawnWave();
+            // While a snake path is active no wall spawns; the next one comes a normal random
+            // wait after this point, so a wave doesn't appear the instant the snake finishes.
+            if (activeWaves.Count < Mathf.Max(1, maximumActiveWaves) && !SnakeBlocksWaves) SpawnWave();
             nextWaveTime = Time.time + RandomPositive(waveInterval, 0.1f);
         }
 
@@ -233,6 +237,7 @@ public class WaterEventDirector : MonoBehaviour
         if (wave.renderer != null) wave.renderer.enabled = true;
         if (wave.surface != null) wave.surface.ResetPoseHistory();
     }
+    private bool SnakeBlocksWaves => noWavesDuringSnakePath && SnakePath.AnyRunning;
     private float OceanHeight => ocean != null ? ocean.transform.position.y : (arenaCenter != null ? arenaCenter.position.y : transform.position.y);
 
     [ContextMenu("Start Random Ocean Move")]
@@ -257,6 +262,7 @@ public class WaterEventDirector : MonoBehaviour
     public void SpawnWave()
     {
         if (!Application.isPlaying || !initialized || !EventsAllowed || wavePrefab == null || activeWaves.Count >= Mathf.Max(1, maximumActiveWaves)) return;
+        if (SnakeBlocksWaves) return;
         directions.Clear();
         if (fromNorth) directions.Add(0);
         if (fromEast) directions.Add(1);

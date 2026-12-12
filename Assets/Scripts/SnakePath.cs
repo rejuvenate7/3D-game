@@ -87,6 +87,20 @@ public class SnakePath : MonoBehaviour
 
     public bool IsRunning => running || alive.Count > 0;
 
+    // Every snake path in the scene, so other systems (the wave spawner) can ask if one is active.
+    private static readonly List<SnakePath> all = new List<SnakePath>();
+    public static bool AnyRunning
+    {
+        get
+        {
+            foreach (SnakePath snake in all) if (snake != null && snake.isActiveAndEnabled && snake.IsRunning) return true;
+            return false;
+        }
+    }
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ClearRegistry() { all.Clear(); }
+    private void OnEnable() { if (!all.Contains(this)) all.Add(this); }
+
     private void Start()
     {
         FindPlayer();
@@ -263,7 +277,7 @@ public class SnakePath : MonoBehaviour
         }
     }
 
-    private void OnDisable() { ResetSnake(); }
+    private void OnDisable() { all.Remove(this); ResetSnake(); }
 
     // Approximate size of the prefab, for the Scene view preview only.
     private Vector3 PrefabSize()
