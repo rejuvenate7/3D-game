@@ -302,10 +302,12 @@ public class WaterEventDirector : MonoBehaviour
         // changing the prefab's material asset.
         Material waveMaterial = null;
         Renderer spawnedRenderer = surface.GetComponent<Renderer>();
-        if (matchOceanMaterial && spawnedRenderer != null && spawnedRenderer.sharedMaterial != null)
+        if (spawnedRenderer != null && spawnedRenderer.sharedMaterial != null)
         {
-            waveMaterial = new Material(spawnedRenderer.sharedMaterial) { name = spawnedRenderer.sharedMaterial.name + " (matched to Ocean)" };
-            SyncWaveMaterial(waveMaterial);
+            waveMaterial = new Material(spawnedRenderer.sharedMaterial) { name = spawnedRenderer.sharedMaterial.name + " (wave copy)" };
+            if (matchOceanMaterial) SyncWaveMaterial(waveMaterial);
+            // Wave walls ignore boat water masks, so they still pass through boats (8 = Always).
+            if (waveMaterial.HasProperty("_BoatMaskComp")) waveMaterial.SetFloat("_BoatMaskComp", 8f);
             spawnedRenderer.sharedMaterial = waveMaterial;
         }
         WaveCoverMask cover = null;
@@ -425,7 +427,7 @@ public class WaterEventDirector : MonoBehaviour
         {
             string property = shader.GetPropertyName(i);
             if (!alsoMatchWaveShape && IsWaveShapeProperty(property)) continue;
-            if (property.StartsWith("_WaveCover") || !target.HasProperty(property)) continue;
+            if (property.StartsWith("_WaveCover") || property == "_BoatMaskComp" || !target.HasProperty(property)) continue;
             switch (shader.GetPropertyType(i))
             {
                 case UnityEngine.Rendering.ShaderPropertyType.Color: target.SetColor(property, source.GetColor(property)); break;

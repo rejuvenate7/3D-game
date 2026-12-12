@@ -86,6 +86,14 @@ Shader "HardArtcore/ShoreLine"
             Blend SrcAlpha OneMinusSrcAlpha
             ZWrite Off
             Cull Back
+            // Boat water masks (BoatWaterMask) mark pixels inside boats with stencil bit 128.
+            // The ocean is not drawn there, so water never shows inside or across a boat's deck.
+            Stencil
+            {
+                Ref 128
+                ReadMask 128
+                Comp NotEqual
+            }
 
             HLSLPROGRAM
             #pragma target 3.0

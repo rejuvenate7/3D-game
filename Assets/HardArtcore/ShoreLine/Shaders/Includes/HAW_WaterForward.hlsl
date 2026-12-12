@@ -126,9 +126,41 @@ half3 HAW_DetailNormal(float3 positionWS, half3 geometricNormalWS)
     return normalize(tangentWS * normalTS.x + bitangentWS * normalTS.y + geometricNormalWS * normalTS.z);
 }
 
+// ---- Water exclusion volumes (WaterExclusionVolume.cs) ----
+// Boats register invisible boxes/ellipses. The ocean draws no water or foam inside them, so water never
+// shows inside a boat. Set every frame by script as global arrays (no stencil buffer needed).
+#define HAW_MAX_EXCLUSION_VOLUMES 32
+float4x4 _WaterExclusionWorldToLocal[HAW_MAX_EXCLUSION_VOLUMES]; // World -> unit-volume space (-0.5..0.5)
+float4 _WaterExclusionParams[HAW_MAX_EXCLUSION_VOLUMES];         // x = shape (0 box, 1 ellipse)
+float _WaterExclusionCount;
+
+bool HAW_InsideExclusionVolume(float3 positionWS)
+{
+    int count = min((int)_WaterExclusionCount, HAW_MAX_EXCLUSION_VOLUMES);
+    for (int i = 0; i < count; i++)
+    {
+        float3 p = mul(_WaterExclusionWorldToLocal[i], float4(positionWS, 1.0)).xyz;
+        if (abs(p.y) > 0.5) continue;
+        bool inside = _WaterExclusionParams[i].x < 0.5
+            ? (abs(p.x) <= 0.5 && abs(p.z) <= 0.5)        // Box
+            : ((p.x * p.x + p.z * p.z) * 4.0 <= 1.0);      // Ellipse (oval footprint, like a hull)
+        if (inside) return true;
+    }
+    return false;
+}
+
 half4 WaterFrag(Varyings input) : SV_Target
 {
     UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
+
+    // No water or foam inside boats (WaterExclusionVolume). This applies to the ocean in BOTH shaders:
+    // the scene's ocean material uses the Water Wall shader, so it must not be skipped there.
+    // Spawned wave walls have their cover mask enabled and keep passing through boats.
+#if defined(HAW_WAVE_COVER)
+    if (_WaveCoverEnabled < 0.5 && HAW_InsideExclusionVolume(input.positionWS)) discard;
+#else
+    if (HAW_InsideExclusionVolume(input.positionWS)) discard;
+#endif
 
 #if defined(HAW_WAVE_COVER)
     float cover = HAW_WaveCoverage(input.positionWS);

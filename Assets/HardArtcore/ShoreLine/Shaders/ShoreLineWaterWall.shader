@@ -66,6 +66,8 @@ Shader "HardArtcore/ShoreLine Water Wall"
         [Toggle(_HAW_RECEIVE_SHADOWS)] _ReceiveShadowsEnabled ("Receive Shadows", Float) = 0
 
         [HideInInspector] _WaveCoverEnabled ("Wave Cover Enabled", Float) = 0
+        // 6 = NotEqual: not drawn inside boat masks (the ocean). 8 = Always: ignore boat masks (spawned wave walls).
+        [HideInInspector] _BoatMaskComp ("Boat Mask Compare", Float) = 6
         [HideInInspector][NoScaleOffset] _WaveCoverDepth ("Wave Obstacle Depths", 2D) = "white" {}
         [HideInInspector] _WaveCoverOrigin ("Cover Origin", Vector) = (0,0,0,0)
         [HideInInspector] _WaveCoverU ("Cover U", Vector) = (1,0,0,1)
@@ -97,6 +99,14 @@ Shader "HardArtcore/ShoreLine Water Wall"
             ZWrite On
             ZTest LEqual
             Cull Off
+            // Boat water masks (BoatWaterMask) mark pixels inside boats with stencil bit 128.
+            // The ocean is not drawn there; wave walls set _BoatMaskComp to Always and ignore it.
+            Stencil
+            {
+                Ref 128
+                ReadMask 128
+                Comp [_BoatMaskComp]
+            }
 
             HLSLPROGRAM
             #pragma target 3.0

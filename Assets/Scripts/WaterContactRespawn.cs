@@ -54,6 +54,8 @@ public class WaterContactRespawn : MonoBehaviour
             {
                 WaterHazardSurface surface = WaterHazardSurface.Active[i];
                 if (surface == null || !surface.isActiveAndEnabled) continue;
+                // On a ship the ocean itself can't drown you, but wave walls still can.
+                if (surface.shape == WaterHazardSurface.HazardShape.OceanVolume && ShipSailing.PlayerAboard) continue;
                 WaterHazardSurface.Pose oldPose = surface.PreviousPose, newPose = surface.CapturePose();
                 float playerTravel = Mathf.Max(Vector3.Distance(previousBottom, bottom), Vector3.Distance(previousTop, top));
                 float surfaceTravel = Vector3.Distance(oldPose.position, newPose.position);
