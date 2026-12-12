@@ -133,10 +133,10 @@ public class SnakePath : MonoBehaviour
     {
         // Start prompt and E press (only while idle and while the game has the mouse).
         bool canStart = !IsRunning && PlayerInStartRange();
-        if (canStart && !wasInRange && !string.IsNullOrEmpty(promptText)) WaterAnnouncements.Post(promptText, 2.5f);
+        if (canStart && !wasInRange && !string.IsNullOrEmpty(promptText)) WaterAnnouncements.Post(KeyBindings.Prompt(promptText), 2.5f);
         wasInRange = canStart;
         if (canStart && Cursor.lockState == CursorLockMode.Locked &&
-            Keyboard.current != null && Keyboard.current.eKey.wasPressedThisFrame)
+            KeyBindings.WasPressed(GameAction.Interact))
             StartSnake();
 
         if (running && Time.time >= nextSpawnTime)

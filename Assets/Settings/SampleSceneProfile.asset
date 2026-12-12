@@ -327,8 +327,8 @@ MonoBehaviour:
     m_OverrideState: 0
     m_Value: 8000
   shadowOpacity:
-    m_OverrideState: 0
-    m_Value: 1
+    m_OverrideState: 1
+    m_Value: 0.3
   shadowOpacityFallback:
     m_OverrideState: 0
     m_Value: 0
@@ -410,7 +410,7 @@ MonoBehaviour:
     m_Value: 20000
   groundTint:
     m_OverrideState: 1
-    m_Value: {r: 0.4666667, g: 0.5294118, b: 0.59607846, a: 1}
+    m_Value: {r: 0.2901961, g: 0.4039216, b: 0.6, a: 1}
   groundColorTexture:
     m_OverrideState: 0
     m_Value: {fileID: 0}

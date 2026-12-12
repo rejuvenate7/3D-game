@@ -84,12 +84,12 @@ public class Cannon : MonoBehaviour
     private void Update()
     {
         bool inRange = PlayerInRange();
-        if (inRange && !wasInRange && !string.IsNullOrEmpty(promptText)) WaterAnnouncements.Post(promptText, 2.5f);
+        if (inRange && !wasInRange && !string.IsNullOrEmpty(promptText)) WaterAnnouncements.Post(KeyBindings.Prompt(promptText), 2.5f);
         wasInRange = inRange;
         if (!inRange || Time.time < readyTime) return;
         // Only while the game has the mouse (same rule as the player's controls).
         if (Cursor.lockState != CursorLockMode.Locked) return;
-        if (Keyboard.current == null || !Keyboard.current.eKey.wasPressedThisFrame) return;
+        if (!KeyBindings.WasPressed(GameAction.Interact)) return;
         Fire();
     }
 

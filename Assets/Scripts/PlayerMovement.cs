@@ -217,9 +217,7 @@ public class PlayerMovement : MonoBehaviour
         float dt = Mathf.Min(Time.deltaTime, 0.08f);
         if (dt <= 0f) return;
         bool controls = ReadInput();
-        Keyboard keyboard = Keyboard.current;
-        if (controls && keyboard != null && (enableFreeFlyCheat || IsFreeFlying) &&
-            (keyboard.digit0Key.wasPressedThisFrame || keyboard.numpad0Key.wasPressedThisFrame))
+        if (controls && (enableFreeFlyCheat || IsFreeFlying) && KeyBindings.WasPressed(GameAction.FreeCam))
             SetFreeFly(!IsFreeFlying);
         if (IsFreeFlying)
         {
@@ -365,7 +363,7 @@ public class PlayerMovement : MonoBehaviour
             {
                 if (!forceExit)
                 {
-                    WaterAnnouncements.Post("Move into open space, then press 0 to stop flying", 3f);
+                    WaterAnnouncements.Post("Move into open space, then press " + KeyBindings.KeyName(GameAction.FreeCam) + " to stop flying", 3f);
                     return;
                 }
                 // Component shutdown: restore the original pose/height if the
@@ -390,13 +388,14 @@ public class PlayerMovement : MonoBehaviour
     }
     private void MoveFreeFly(float dt)
     {
+        // Up = Jump key, down = Slide key (or Ctrl), faster = Free Cam Boost key.
         Keyboard keyboard = Keyboard.current;
-        if (keyboard == null) { velocity = Vector3.zero; return; }
-        float vertical = (keyboard.spaceKey.isPressed ? 1f : 0f) -
-            ((keyboard.cKey.isPressed || keyboard.leftCtrlKey.isPressed || keyboard.rightCtrlKey.isPressed) ? 1f : 0f);
+        bool ctrl = keyboard != null && (keyboard.leftCtrlKey.isPressed || keyboard.rightCtrlKey.isPressed);
+        float vertical = (KeyBindings.IsPressed(GameAction.Jump) ? 1f : 0f) -
+            ((KeyBindings.IsPressed(GameAction.Slide) || ctrl) ? 1f : 0f);
         Vector3 input = playerCamera.transform.forward * moveInput.y + playerCamera.transform.right * moveInput.x +
                         Vector3.up * vertical;
-        bool boost = keyboard.leftShiftKey.isPressed || keyboard.rightShiftKey.isPressed;
+        bool boost = KeyBindings.IsPressed(GameAction.FreeCamBoost);
         float speed = Mathf.Max(0.1f, freeFlySpeed) * (boost ? Mathf.Max(1f, freeFlyBoostMultiplier) : 1f);
         velocity = Vector3.ClampMagnitude(input, 1f) * speed;
         transform.position += velocity * dt;
@@ -409,12 +408,8 @@ public class PlayerMovement : MonoBehaviour
         moveInput = Vector2.zero;
         jumpHeld = jumpPressed = slidePressed = grapplePressed = false;
         bool controls = Application.isFocused && Cursor.lockState == CursorLockMode.Locked;
-        if (keyboard != null && keyboard.escapeKey.wasPressedThisFrame)
-        {
-            SetCursorLocked(false);
-            controls = false;
-        }
-        else if (!controls && Application.isFocused && mouse != null && mouse.leftButton.wasPressedThisFrame)
+        // Esc is handled by the pause menu. Clicking back into the game re-locks the cursor.
+        if (!controls && Application.isFocused && mouse != null && mouse.leftButton.wasPressedThisFrame)
             SetCursorLocked(true);
         if (!controls)
         {
@@ -431,12 +426,12 @@ public class PlayerMovement : MonoBehaviour
         if (keyboard != null)
         {
             moveInput = Vector2.ClampMagnitude(new Vector2(
-                (keyboard.dKey.isPressed ? 1f : 0f) - (keyboard.aKey.isPressed ? 1f : 0f),
-                (keyboard.wKey.isPressed ? 1f : 0f) - (keyboard.sKey.isPressed ? 1f : 0f)), 1f);
-            jumpHeld = keyboard.spaceKey.isPressed;
-            jumpPressed = keyboard.spaceKey.wasPressedThisFrame;
-            slidePressed = keyboard.cKey.wasPressedThisFrame;
-            grapplePressed = keyboard.eKey.wasPressedThisFrame;
+                (KeyBindings.IsPressed(GameAction.MoveRight) ? 1f : 0f) - (KeyBindings.IsPressed(GameAction.MoveLeft) ? 1f : 0f),
+                (KeyBindings.IsPressed(GameAction.MoveForward) ? 1f : 0f) - (KeyBindings.IsPressed(GameAction.MoveBack) ? 1f : 0f)), 1f);
+            jumpHeld = KeyBindings.IsPressed(GameAction.Jump);
+            jumpPressed = KeyBindings.WasPressed(GameAction.Jump);
+            slidePressed = KeyBindings.WasPressed(GameAction.Slide);
+            grapplePressed = KeyBindings.WasPressed(GameAction.Interact);
         }
         return true;
     }

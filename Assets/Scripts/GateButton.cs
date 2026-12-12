@@ -71,10 +71,10 @@ public class GateButton : MonoBehaviour
     private void Update()
     {
         bool inRange = PlayerInRange() && (allowRepeatPresses || !opened);
-        if (inRange && !wasInRange && showPrompt) WaterAnnouncements.Post("Press E to open the gate", 2.5f);
+        if (inRange && !wasInRange && showPrompt) WaterAnnouncements.Post(KeyBindings.Prompt("Press E to open the gate"), 2.5f);
         wasInRange = inRange;
 
-        if (!inRange || Keyboard.current == null || !Keyboard.current.eKey.wasPressedThisFrame) return;
+        if (!inRange || !KeyBindings.WasPressed(GameAction.Interact)) return;
         if (gateAnimator == null) return;
         if (!warnedMissingTrigger) gateAnimator.SetTrigger(raiseTrigger);
         if (gateSound != null) gateSound.Play();
