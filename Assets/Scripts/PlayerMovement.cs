@@ -452,6 +452,10 @@ public class PlayerMovement : MonoBehaviour
         if (Mode == MovementMode.Ladder || Mode == MovementMode.Rail || Mode == MovementMode.Grapple ||
             Mode == MovementMode.WallRun) launchSpeedLimit = 0f;
 
+        // Pressing slide while airborne (after a jump, grapple, rail, cannon or wall run) queues a slide
+        // that starts the moment you land, keeping your speed. Checked here so it also works mid-grapple.
+        if (slidePressed && !grounded && Mode != MovementMode.Ladder) slideOnLandingQueued = true;
+
         ladderCooldown = Mathf.Max(0f, ladderCooldown - dt);
         if (SimulateLadder(dt)) return;
 
@@ -473,8 +477,6 @@ public class PlayerMovement : MonoBehaviour
             return;
         }
 
-        if (slidePressed && !grounded && (wallSlideEligible || Mode == MovementMode.WallRun))
-            slideOnLandingQueued = true;
 
         if (sliding && (!grounded || slidePressed)) sliding = false;
         else if ((slidePressed || slideOnLandingQueued) && grounded)
@@ -1321,6 +1323,26 @@ public class PlayerMovement : MonoBehaviour
 
     // Teleports the player to a point (feet position) and fires them with the given velocity.
     // Used by Cannon. The normal Maximum Speed is lifted until the player lands or grabs something.
+    // Used by moving platforms (ShipSailing): add the platform's speed when you leave it,
+    // and take it back off when you land on it again, so momentum carries over naturally.
+    public void AddExternalVelocity(Vector3 extra)
+    {
+        velocity += extra;
+        velocity = Vector3.ClampMagnitude(velocity, MaxSpeed);
+    }
+
+    public void RemoveExternalVelocity(Vector3 platformVelocity)
+    {
+        Vector3 flat = new Vector3(platformVelocity.x, 0f, platformVelocity.z);
+        float speed = flat.magnitude;
+        if (speed < 0.001f) return;
+        Vector3 dir = flat / speed;
+        float along = Vector3.Dot(velocity, dir);
+        // Remove up to the platform's speed in its direction (never push the player backwards).
+        float remove = Mathf.Clamp(along, 0f, speed);
+        velocity -= dir * remove;
+    }
+
     public void Launch(Vector3 feetPosition, Vector3 launchVelocity)
     {
         if (controller == null || IsFreeFlying) return;

@@ -84,7 +84,7 @@ public class CheckpointManager : MonoBehaviour
             // Finish wins over checkpoints when their trigger boxes overlap.
             foreach (EndPlate end in EndPlate.Active)
                 if (end != null && end.isActiveAndEnabled && end.Touches(controller, previousCenter))
-                { FinishRun(); return; }
+                { end.PlayFinishSound(); FinishRun(); return; }
             foreach (Checkpoint checkpoint in Checkpoint.Active)
             {
                 if (checkpoint == null || !checkpoint.isActiveAndEnabled || visited.Contains(checkpoint)) continue;

@@ -52,6 +52,8 @@ public class ShipSailing : MonoBehaviour
     public bool carryPlayer = true;
     [Tooltip("Also turn the player's view as the ship turns.")]
     public bool rotatePlayerWithShip = true;
+    [Tooltip("Keep the ship's speed when you jump or step off it (like jumping on a moving train).")]
+    public bool preserveMomentum = true;
     [Tooltip("While standing on this ship the player can't drown in the ocean (wave walls still kill).")]
     public bool protectFromOcean = true;
 
@@ -79,6 +81,8 @@ public class ShipSailing : MonoBehaviour
     private bool finished;
     private PlayerMovement player;
     private CharacterController playerController;
+    private bool wasRiding;
+    private Vector3 shipVelocity; // Horizontal speed of the ship, measured each frame.
     private readonly RaycastHit[] depthHits = new RaycastHit[16];
     private static readonly float[] AvoidAngles = { 20f, -20f, 40f, -40f, 60f, -60f, 90f, -90f, 120f, -120f, 150f, -150f, 180f };
     private bool blocked;
@@ -129,6 +133,14 @@ public class ShipSailing : MonoBehaviour
         // Remember where the player is on the deck before the ship moves.
         bool standing = PlayerStandingOnThis();
         bool riding = carryPlayer && standing;
+        // Momentum: leaving the deck adds the ship's speed; landing back on it removes it again.
+        if (carryPlayer && preserveMomentum && player != null)
+        {
+            if (wasRiding && !standing) player.AddExternalVelocity(shipVelocity);
+            else if (!wasRiding && standing) player.RemoveExternalVelocity(shipVelocity);
+        }
+        wasRiding = standing && carryPlayer;
+        Vector3 positionBeforeMove = transform.position;
         Vector3 playerLocal = Vector3.zero;
         float headingBefore = heading;
         if (riding) playerLocal = transform.InverseTransformPoint(player.transform.position);
@@ -180,6 +192,10 @@ public class ShipSailing : MonoBehaviour
             float turned = Mathf.DeltaAngle(headingBefore, heading);
             if (rotatePlayerWithShip && Mathf.Abs(turned) > 0.0001f) player.transform.Rotate(0f, turned, 0f, Space.World);
         }
+
+        // Measure the ship's horizontal speed this frame (used for momentum when the player leaves the deck).
+        Vector3 moved = transform.position - positionBeforeMove; moved.y = 0f;
+        shipVelocity = moved / dt;
 
         if (!finished && toGoal.magnitude <= arriveDistance) Advance();
     }

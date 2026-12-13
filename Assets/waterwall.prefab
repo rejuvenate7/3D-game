@@ -122,4 +122,8 @@ MonoBehaviour:
   wallThickness: 0.8
   oceanDepth: 1000
   contactPadding: 0.1
+  exposureToKill: 0.35
+  centreExposureKills: 1
+  coverContactPadding: 0
+  movingCoverReach: 9
   sampleAnimatedWaves: 1

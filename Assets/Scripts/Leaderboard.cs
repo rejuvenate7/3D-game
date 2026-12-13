@@ -32,6 +32,12 @@ public class Leaderboard : MonoBehaviour
     [Tooltip("Optional font. Empty uses Unity's built-in font.")]
     public Font font;
 
+    [Header("Visibility")]
+    [Tooltip("Only show the leaderboard while the player is inside the spawn area (CheckpointManager's Spawn Area).")]
+    public bool onlyVisibleInSpawn = true;
+    [Tooltip("Seconds to fade in/out.")]
+    [Min(0f)] public float fadeSeconds = 0.3f;
+
     [Header("Facing")]
     [Tooltip("On: only turns left/right (stays upright). Off: fully faces the camera like Minecraft holograms.")]
     public bool uprightOnly = false;
@@ -41,6 +47,8 @@ public class Leaderboard : MonoBehaviour
     private readonly List<TextMesh> shadows = new List<TextMesh>();
     private Transform textRoot;
     private int builtEntryCount = -1;
+    private float visibility = 1f;
+    private bool visibilityStarted;
 
     private void OnEnable()
     {
@@ -121,11 +129,13 @@ public class Leaderboard : MonoBehaviour
             string text = i == 0 ? title
                 : (i - 1 < times.Count ? i + ". " + RunTimer.Format(times[i - 1]) : i + ". " + emptyText);
             lines[i].text = text;
-            lines[i].color = i == 0 ? titleColor : entryColor;
+            Color c = i == 0 ? titleColor : entryColor;
+            c.a *= visibility;
+            lines[i].color = c;
             if (i < shadows.Count)
             {
                 shadows[i].text = text;
-                shadows[i].color = new Color(0f, 0f, 0f, 0.75f);
+                shadows[i].color = new Color(0f, 0f, 0f, 0.75f * visibility);
             }
         }
     }
@@ -133,6 +143,7 @@ public class Leaderboard : MonoBehaviour
     private void LateUpdate()
     {
         if (builtEntryCount != entryCount) { BuildLines(); Refresh(); }
+        UpdateVisibility();
         Camera cam = Camera.main;
         if (cam == null || textRoot == null) return;
         // Face the camera, like a Minecraft hologram (text reads correctly from any side).
@@ -140,6 +151,28 @@ public class Leaderboard : MonoBehaviour
         if (uprightOnly) toText.y = 0f;
         if (toText.sqrMagnitude < 0.0001f) return;
         textRoot.rotation = Quaternion.LookRotation(toText.normalized, Vector3.up);
+    }
+
+    private bool ShouldShow()
+    {
+        if (!onlyVisibleInSpawn) return true;
+        CheckpointManager manager = CheckpointManager.Instance;
+        if (manager == null || manager.spawnArea == null || manager.player == null) return true;
+        return manager.spawnArea.Contains(manager.player);
+    }
+
+    private void UpdateVisibility()
+    {
+        if (textRoot == null) return;
+        float target = ShouldShow() ? 1f : 0f;
+        if (!visibilityStarted) { visibility = target; visibilityStarted = true; }
+        float before = visibility;
+        visibility = fadeSeconds <= 0f ? target : Mathf.MoveTowards(visibility, target, Time.unscaledDeltaTime / fadeSeconds);
+        if (!Mathf.Approximately(before, visibility) || visibility == 0f != !textRoot.gameObject.activeSelf)
+        {
+            textRoot.gameObject.SetActive(visibility > 0f);
+            Refresh();
+        }
     }
 
     [ContextMenu("Reset Leaderboard (clears saved times)")]

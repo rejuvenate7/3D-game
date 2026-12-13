@@ -243,7 +243,8 @@ public sealed class WaveCoverMask : MonoBehaviour
         if (blockerCache.TryGetValue(collider, out bool result)) return result;
         result = collider.GetComponentInParent<PlayerMovement>() == null &&
                  collider.GetComponentInParent<CharacterController>() == null &&
-                 collider.GetComponentInParent<WaterHazardSurface>() == null;
+                 collider.GetComponentInParent<WaterHazardSurface>() == null &&
+                 !WaterHazardSurface.IsMovingCover(collider); // Moving ships/boats are checked live instead.
         blockerCache[collider] = result;
         return result;
     }

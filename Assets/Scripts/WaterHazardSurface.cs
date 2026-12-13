@@ -16,6 +16,17 @@ public class WaterHazardSurface : MonoBehaviour
     [Min(1f)] public float oceanDepth = 1000f;
     [Tooltip("Small allowance for capsule sampling and the visual wave approximation.")]
     [Min(0f)] public float contactPadding = 0.1f;
+    [Header("Wave wall: hiding behind cover")]
+    [Tooltip("Share of your body's outline that must be exposed to the wave to be hit (0.35 = 35%). " +
+             "A shoulder or the top of your head poking out of cover no longer counts. 0 = any exposed point kills (old behaviour).")]
+    [Range(0f, 1f)] public float exposureToKill = 0.35f;
+    [Tooltip("Also hit if the centre of a body part is exposed, even when less than the share above is.")]
+    public bool centreExposureKills = true;
+    [Tooltip("Extra safety margin around the player for the wave's cover check, in metres. 0 = cover wins when close.")]
+    [Min(0f)] public float coverContactPadding = 0f;
+    [Tooltip("Moving cover (ships/boats with ShipSailing or FollowOceanHeight) is checked live when the wave reaches you, " +
+             "since it has moved since the wave spawned. You are sheltered if it is between you and the wave within this many metres.")]
+    [Min(0f)] public float movingCoverReach = 9f;
     [Tooltip("Match the asset's Gerstner waves. GPU-only wakes and scene-depth damping cannot be sampled here.")]
     public bool sampleAnimatedWaves = true;
 
@@ -42,7 +53,7 @@ public class WaterHazardSurface : MonoBehaviour
     public float MaximumWaveDisplacement { get { RefreshMaterial(); return maximumAmplitude; } }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-    private static void ClearRegistry() { Active.Clear(); }
+    private static void ClearRegistry() { Active.Clear(); movingCache.Clear(); }
 
     private void OnEnable()
     {
@@ -152,27 +163,42 @@ public class WaterHazardSurface : MonoBehaviour
     {
         if (coverMask == null) coverMask = GetComponent<WaveCoverMask>();
         if (coverMask == null || !coverMask.Ready) return true;
-        float reach = Mathf.Max(0.01f, radius) + Mathf.Max(0f, contactPadding);
+        float reach = Mathf.Max(0.01f, radius) + Mathf.Max(0f, coverContactPadding);
         // Sample a disk across the sphere silhouette, not only its center.
         // This catches shoulders/head exposed over partial cover. Smaller cover
         // cells improve the accuracy of the sampled silhouette and visual cutout.
         float spacing = Mathf.Max(0.03f, Mathf.Min(coverMask.CellSize.x, coverMask.CellSize.y) * 0.5f);
         int rings = Mathf.Clamp(Mathf.CeilToInt(reach / spacing), 2, 12);
-        if (ExposedWavePoint(center, reach, pose, time)) return true;
+        // Count how much of the body's outline is exposed (each sample weighted by the area it represents),
+        // instead of dying the moment any single point is exposed.
+        bool centreExposed = ExposedWavePoint(center, reach, pose, time);
+        if (centreExposed && centreExposureKills) return true;
+        if (exposureToKill <= 0f && centreExposed) return true;
+        float exposedArea = 0f, totalArea = 0f;
+        float ringWidth = reach / rings;
+        float centreArea = Mathf.PI * ringWidth * ringWidth * 0.25f;
+        totalArea += centreArea;
+        if (centreExposed) exposedArea += centreArea;
         for (int ring = 1; ring <= rings; ring++)
         {
             float planeRadius = reach * ring / rings;
             float normalReach = Mathf.Sqrt(Mathf.Max(0f, reach * reach - planeRadius * planeRadius));
             int spokes = Mathf.Clamp(Mathf.CeilToInt(2f * Mathf.PI * planeRadius / spacing), 8, 64);
+            float sampleArea = 2f * Mathf.PI * planeRadius * ringWidth / spokes;
             for (int spoke = 0; spoke < spokes; spoke++)
             {
                 float angle = spoke * (2f * Mathf.PI / spokes);
                 Vector3 point = center + pose.Right * (Mathf.Cos(angle) * planeRadius)
                                        + pose.Forward * (Mathf.Sin(angle) * planeRadius);
-                if (ExposedWavePoint(point, normalReach, pose, time)) return true;
+                totalArea += sampleArea;
+                if (ExposedWavePoint(point, normalReach, pose, time))
+                {
+                    if (exposureToKill <= 0f) return true;
+                    exposedArea += sampleArea;
+                }
             }
         }
-        return false;
+        return totalArea > 0f && exposedArea / totalArea >= exposureToKill;
     }
     private bool ExposedWavePoint(Vector3 point, float normalReach, Pose pose, float time)
     {
@@ -188,7 +214,37 @@ public class WaterHazardSurface : MonoBehaviour
         Vector3 onWater = point - pose.Up * signedDistance;
         // The collider slab has thickness: a player behind a thin wall must
         // also be sheltered BEFORE the visible wave plane crosses that wall.
-        return coverMask.IsWaterVisible(onWater) && coverMask.IsWaterVisible(point);
+        if (!coverMask.IsWaterVisible(onWater) || !coverMask.IsWaterVisible(point)) return false;
+        // Live check for moving cover (ships): is a moving object between this point and the incoming wave?
+        return !BlockedByMovingCover(point, pose.Up);
+    }
+
+    // ---------- Moving cover (ships / floating boats) ----------
+    private static readonly RaycastHit[] coverHits = new RaycastHit[8];
+    private static readonly Dictionary<Collider, bool> movingCache = new Dictionary<Collider, bool>();
+
+    public static bool IsMovingCover(Collider collider)
+    {
+        if (collider == null) return false;
+        if (movingCache.TryGetValue(collider, out bool moving)) return moving;
+        moving = collider.GetComponentInParent<ShipSailing>() != null || collider.GetComponentInParent<FollowOceanHeight>() != null;
+        movingCache[collider] = moving;
+        return moving;
+    }
+
+    private bool BlockedByMovingCover(Vector3 point, Vector3 waveTravel)
+    {
+        if (movingCoverReach <= 0f) return false;
+        // The wave travels along its local up, so it arrives from the opposite direction.
+        int count = Physics.RaycastNonAlloc(point, -waveTravel, coverHits, movingCoverReach, ~0, QueryTriggerInteraction.Ignore);
+        for (int i = 0; i < count; i++)
+        {
+            Collider c = coverHits[i].collider;
+            if (c == null || !c.enabled) continue;
+            if (c.GetComponentInParent<PlayerMovement>() != null) continue;
+            if (IsMovingCover(c)) return true;
+        }
+        return false;
     }
 
 }

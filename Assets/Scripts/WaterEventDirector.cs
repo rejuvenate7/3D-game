@@ -21,13 +21,36 @@ public class WaterEventDirector : MonoBehaviour
 
     [Header("Random ocean events (world units / seconds)")]
     public bool oceanEvents = true;
-    [Tooltip("Random wait AFTER each completed water move.")]
+    // Each event: calm wait -> rise or drop -> hold -> return to the scene's ocean height -> repeat.
+    [Tooltip("Random calm wait at the normal (scene) height before the next event, in seconds.")]
     public Vector2 oceanInterval = new Vector2(8f, 16f);
+    [Tooltip("How far a normal event raises or lowers the water, in metres.")]
     public Vector2 heightChange = new Vector2(2f, 6f);
+    [Tooltip("How fast the water moves, in metres per second.")]
     public Vector2 oceanSpeed = new Vector2(0.5f, 2f);
+    [Tooltip("Seconds the water stays at its peak (or low point) before going back.")]
+    public Vector2 holdTime = new Vector2(4f, 8f);
+    [Tooltip("Speed multiplier when the water goes back to normal (1 = same speed as it came).")]
+    [Min(0.1f)] public float returnSpeedMultiplier = 1f;
     public float minimumOceanHeight = -5f;
     public float maximumOceanHeight = 25f;
+    [Tooltip("Chance an event raises the water (the rest lower it).")]
     [Range(0f, 1f)] public float riseChance = 0.65f;
+
+    [Header("Big surge (rare, extra high rise)")]
+    [Tooltip("Chance that a rise is a big surge instead of a normal one. 0 = never.")]
+    [Range(0f, 1f)] public float bigSurgeChance = 0.15f;
+    [Tooltip("How far a big surge raises the water, in metres.")]
+    public Vector2 bigSurgeHeight = new Vector2(8f, 12f);
+    [Tooltip("Seconds a big surge stays at its peak.")]
+    public Vector2 bigSurgeHoldTime = new Vector2(6f, 10f);
+
+    [Header("Ocean messages")]
+    public string riseMessage = "The water is rising";
+    public string dropMessage = "The water is descending";
+    public string bigSurgeMessage = "A huge surge is coming!";
+    public string returnMessage = "The water is receding";
+    public string returnFromLowMessage = "The water is returning";
 
     [Header("Random wall waves")]
     public bool wallWaves = true;
@@ -36,6 +59,11 @@ public class WaterEventDirector : MonoBehaviour
     [Min(1f)] public float spawnDistance = 100f;
     [Tooltip("Use the ocean mesh's world-space X and Z lengths for every new wall's width and height.")]
     public bool matchOceanSize = true;
+    [Tooltip("Largest wave wall width, in metres (0 = no limit). Smaller walls get a much sharper cut-out behind " +
+             "cover, because the same number of cover samples is spread over a smaller area. Waves spawn centred on the player.")]
+    [Min(0f)] public float maximumWaveWidth = 250f;
+    [Tooltip("Largest wave wall height, in metres (0 = no limit).")]
+    [Min(0f)] public float maximumWaveHeight = 60f;
     [Tooltip("Fallback width when Match Ocean Size is off or Ocean has no valid mesh.")]
     [Min(1f)] public float waveWidth = 160f;
     [Tooltip("Fallback height when Match Ocean Size is off or Ocean has no valid mesh.")]
@@ -96,6 +124,13 @@ public class WaterEventDirector : MonoBehaviour
     private readonly List<int> directions = new List<int>();
     private Vector3 startingOceanPosition;
     private float targetHeight, currentOceanSpeed, nextOceanTime, nextWaveTime;
+    private enum OceanPhase { Calm, Moving, Holding, Returning }
+    private OceanPhase oceanPhase = OceanPhase.Calm;
+    private float holdUntil, eventSpeed;
+    private bool eventIsRise, eventIsBigSurge;
+    // Where the water normally sits (the Ocean's height in the scene).
+    private float BaseHeight => startingOceanPosition.y;
+    public bool IsOceanEventActive => oceanPhase != OceanPhase.Calm;
     private bool movingOcean, initialized;
     private bool eventsWereAllowed, idlePrepared;
     private bool EventsAllowed => !onlyDuringRun ||
@@ -172,25 +207,13 @@ public class WaterEventDirector : MonoBehaviour
             // hub for minutes cannot cause an immediate wave on departure.
             ScheduleEvents();
         }
-        if (oceanEvents && ocean != null)
+        if (oceanEvents && ocean != null) UpdateOceanEvent();
+        else if (oceanPhase != OceanPhase.Calm)
         {
-            if (movingOcean)
-            {
-                Vector3 position = ocean.transform.position;
-                position.y = Mathf.MoveTowards(position.y, targetHeight, currentOceanSpeed * Time.deltaTime);
-                ocean.transform.position = position;
-                if (Mathf.Abs(position.y - targetHeight) <= 0.001f)
-                {
-                    movingOcean = false;
-                    nextOceanTime = Time.time + RandomPositive(oceanInterval, 0.1f);
-                }
-            }
-            else if (Time.time >= nextOceanTime) BeginOceanMove();
-        }
-        else if (movingOcean)
-        {
-            movingOcean = false;
-            nextOceanTime = Time.time + RandomPositive(oceanInterval, 0.1f);
+            // Events were switched off mid-way: settle back to normal.
+            oceanPhase = OceanPhase.Returning;
+            targetHeight = BaseHeight;
+            if (ocean != null) UpdateOceanEvent();
         }
 
         if (wallWaves && wavePrefab != null && Time.time >= nextWaveTime)
@@ -240,22 +263,71 @@ public class WaterEventDirector : MonoBehaviour
     private bool SnakeBlocksWaves => noWavesDuringSnakePath && SnakePath.AnyRunning;
     private float OceanHeight => ocean != null ? ocean.transform.position.y : (arenaCenter != null ? arenaCenter.position.y : transform.position.y);
 
+    // Calm -> Moving (rise or drop) -> Holding -> Returning (to the scene height) -> Calm.
+    private void UpdateOceanEvent()
+    {
+        Vector3 position = ocean.transform.position;
+        switch (oceanPhase)
+        {
+            case OceanPhase.Calm:
+                if (Time.time >= nextOceanTime) BeginOceanMove();
+                break;
+            case OceanPhase.Moving:
+                position.y = Mathf.MoveTowards(position.y, targetHeight, currentOceanSpeed * Time.deltaTime);
+                ocean.transform.position = position;
+                if (Mathf.Abs(position.y - targetHeight) <= 0.001f)
+                {
+                    oceanPhase = OceanPhase.Holding;
+                    holdUntil = Time.time + RandomPositive(eventIsBigSurge ? bigSurgeHoldTime : holdTime, 0f);
+                }
+                break;
+            case OceanPhase.Holding:
+                if (Time.time >= holdUntil)
+                {
+                    oceanPhase = OceanPhase.Returning;
+                    targetHeight = BaseHeight;
+                    currentOceanSpeed = eventSpeed * returnSpeedMultiplier;
+                    WaterAnnouncements.Post(eventIsRise ? returnMessage : returnFromLowMessage, messageSeconds);
+                }
+                break;
+            case OceanPhase.Returning:
+                if (currentOceanSpeed <= 0f) currentOceanSpeed = RandomPositive(oceanSpeed, 0.01f);
+                position.y = Mathf.MoveTowards(position.y, BaseHeight, currentOceanSpeed * Time.deltaTime);
+                ocean.transform.position = position;
+                if (Mathf.Abs(position.y - BaseHeight) <= 0.001f)
+                {
+                    oceanPhase = OceanPhase.Calm;
+                    nextOceanTime = Time.time + RandomPositive(oceanInterval, 0.1f);
+                }
+                break;
+        }
+        movingOcean = oceanPhase == OceanPhase.Moving || oceanPhase == OceanPhase.Returning;
+    }
+
     [ContextMenu("Start Random Ocean Move")]
     public void BeginOceanMove()
     {
         if (!Application.isPlaying || !initialized || !EventsAllowed || ocean == null) return;
+        if (oceanPhase != OceanPhase.Calm) return; // One event at a time.
         float low = Mathf.Min(minimumOceanHeight, maximumOceanHeight);
         float high = Mathf.Max(minimumOceanHeight, maximumOceanHeight);
-        float current = ocean.transform.position.y;
-        bool rise = Random.value < riseChance;
-        if (current <= low + 0.01f) rise = true;
-        if (current >= high - 0.01f) rise = false;
-        targetHeight = Mathf.Clamp(current + (rise ? 1f : -1f) * RandomPositive(heightChange, 0.01f), low, high);
-        nextOceanTime = Time.time + RandomPositive(oceanInterval, 0.1f);
-        if (Mathf.Abs(targetHeight - current) <= 0.001f) return;
-        currentOceanSpeed = RandomPositive(oceanSpeed, 0.01f);
+        float baseY = BaseHeight;
+        eventIsRise = Random.value < riseChance;
+        if (baseY <= low + 0.01f) eventIsRise = true;   // Can't go lower.
+        if (baseY >= high - 0.01f) eventIsRise = false; // Can't go higher.
+        eventIsBigSurge = eventIsRise && Random.value < bigSurgeChance;
+        float amount = RandomPositive(eventIsBigSurge ? bigSurgeHeight : heightChange, 0.01f);
+        targetHeight = Mathf.Clamp(baseY + (eventIsRise ? amount : -amount), low, high);
+        if (Mathf.Abs(targetHeight - baseY) <= 0.001f)
+        {
+            nextOceanTime = Time.time + RandomPositive(oceanInterval, 0.1f);
+            return;
+        }
+        eventSpeed = RandomPositive(oceanSpeed, 0.01f);
+        currentOceanSpeed = eventSpeed;
+        oceanPhase = OceanPhase.Moving;
         movingOcean = true;
-        WaterAnnouncements.Post(targetHeight > current ? "The water is rising" : "The water is descending", messageSeconds);
+        WaterAnnouncements.Post(eventIsBigSurge ? bigSurgeMessage : eventIsRise ? riseMessage : dropMessage, messageSeconds);
     }
 
     [ContextMenu("Spawn Random Wave")]
@@ -363,15 +435,19 @@ public class WaterEventDirector : MonoBehaviour
     {
         width = Mathf.Max(1f, waveWidth);
         height = Mathf.Max(1f, waveHeight);
-        if (!matchOceanSize || ocean == null) return;
-        MeshFilter oceanFilter = ocean.GetComponent<MeshFilter>();
-        if (oceanFilter == null || oceanFilter.sharedMesh == null) return;
-        Vector3 size = oceanFilter.sharedMesh.bounds.size;
-        float oceanWidth = ocean.transform.TransformVector(Vector3.right * size.x).magnitude;
-        float oceanLength = ocean.transform.TransformVector(Vector3.forward * size.z).magnitude;
-        if (oceanWidth <= 0f || oceanLength <= 0f) return;
-        width = oceanWidth;
-        height = oceanLength;
+        if (matchOceanSize && ocean != null)
+        {
+            MeshFilter oceanFilter = ocean.GetComponent<MeshFilter>();
+            if (oceanFilter != null && oceanFilter.sharedMesh != null)
+            {
+                Vector3 size = oceanFilter.sharedMesh.bounds.size;
+                float oceanWidth = ocean.transform.TransformVector(Vector3.right * size.x).magnitude;
+                float oceanLength = ocean.transform.TransformVector(Vector3.forward * size.z).magnitude;
+                if (oceanWidth > 0f && oceanLength > 0f) { width = oceanWidth; height = oceanLength; }
+            }
+        }
+        if (maximumWaveWidth > 0f) width = Mathf.Min(width, maximumWaveWidth);
+        if (maximumWaveHeight > 0f) height = Mathf.Min(height, maximumWaveHeight);
     }
 
     public void HandlePlayerDeath()
@@ -388,6 +464,7 @@ public class WaterEventDirector : MonoBehaviour
             // Preserve X/Z because an infinite ocean may have followed the camera since startup.
             Vector3 position = ocean.transform.position;
             position.y = startingOceanPosition.y;
+            oceanPhase = OceanPhase.Calm;
             ocean.transform.position = position;
             ocean.ResetPoseHistory();
         }
