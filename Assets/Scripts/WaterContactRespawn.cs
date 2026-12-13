@@ -6,6 +6,14 @@ using UnityEngine;
 public class WaterContactRespawn : MonoBehaviour
 {
     [Min(0f)] public float respawnGraceSeconds = 1f;
+
+    [Header("Boats and ships (ocean only; wave walls still kill)")]
+    [Tooltip("The ocean can't drown you while a boat or ship (FollowOceanHeight / ShipSailing) is under you, " +
+             "including while jumping on its deck.")]
+    public bool protectOnBoats = true;
+    [Tooltip("Still protected while this high above the boat (metres), e.g. mid-jump on the deck.")]
+    [Min(0.1f)] public float boatProtectHeight = 3f;
+
     [Tooltip("Smaller = more checks during fast movement. This is a spatial sampling distance in metres.")]
     [Range(0.02f, 0.5f)] public float maximumSweepStep = 0.15f;
     private PlayerMovement player;
@@ -35,6 +43,23 @@ public class WaterContactRespawn : MonoBehaviour
         top = center + halfAxis;
     }
 
+    private static readonly RaycastHit[] boatHits = new RaycastHit[8];
+    // True when a floating boat or ship is directly below the player's feet (within boatProtectHeight).
+    private bool BoatUnderPlayer(Vector3 bottom, float radius)
+    {
+        int count = Physics.SphereCastNonAlloc(bottom + Vector3.up * 0.1f, radius, Vector3.down, boatHits,
+                                               boatProtectHeight + 0.1f, ~0, QueryTriggerInteraction.Ignore);
+        float nearest = float.MaxValue; Collider nearestCollider = null;
+        for (int i = 0; i < count; i++)
+        {
+            Collider c = boatHits[i].collider;
+            if (c == null || c.transform.IsChildOf(transform) || boatHits[i].distance >= nearest) continue;
+            if (c.GetComponentInParent<WaterHazardSurface>() != null) continue;
+            nearest = boatHits[i].distance; nearestCollider = c;
+        }
+        return nearestCollider != null && WaterHazardSurface.IsMovingCover(nearestCollider);
+    }
+
     // Call after any external, non-water teleport to avoid sweeping across the teleport path.
     public void ResetContactHistory() { hasPrevious = false; }
     public void GrantRespawnGrace(float seconds)
@@ -47,6 +72,8 @@ public class WaterContactRespawn : MonoBehaviour
     {
         if (!player.isActiveAndEnabled || !controller.enabled) { hasPrevious = false; return; }
         Capsule(out Vector3 bottom, out Vector3 top, out float radius);
+        // No timer: protected only while a boat is actually under you. Leave it and the ocean is deadly at once.
+        bool onBoat = protectOnBoats && BoatUnderPlayer(bottom, radius);
         if (!hasPrevious) { previousBottom = bottom; previousTop = top; previousRadius = radius; hasPrevious = true; }
         if (Time.time >= ignoreUntil)
         {
@@ -55,7 +82,10 @@ public class WaterContactRespawn : MonoBehaviour
                 WaterHazardSurface surface = WaterHazardSurface.Active[i];
                 if (surface == null || !surface.isActiveAndEnabled) continue;
                 // On a ship the ocean itself can't drown you, but wave walls still can.
-                if (surface.shape == WaterHazardSurface.HazardShape.OceanVolume && ShipSailing.PlayerAboard) continue;
+                if (surface.shape == WaterHazardSurface.HazardShape.OceanVolume)
+                {
+                    if (ShipSailing.PlayerAboard || onBoat) continue;
+                }
                 WaterHazardSurface.Pose oldPose = surface.PreviousPose, newPose = surface.CapturePose();
                 float playerTravel = Mathf.Max(Vector3.Distance(previousBottom, bottom), Vector3.Distance(previousTop, top));
                 float surfaceTravel = Vector3.Distance(oldPose.position, newPose.position);

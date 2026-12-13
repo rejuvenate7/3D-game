@@ -77,6 +77,11 @@ public class WaterEventDirector : MonoBehaviour
     public bool wavesFollowOceanHeight = true;
     [Tooltip("Don't spawn new wave walls while a snake path is running. Walls already out keep going.")]
     public bool noWavesDuringSnakePath = true;
+    [Tooltip("Don't spawn new wave walls while the player is on a ship or floating boat (ShipSailing / FollowOceanHeight). " +
+             "Walls already out keep going.")]
+    public bool noWavesWhileOnShip = true;
+    [Tooltip("Still counts as 'on the ship' while jumping on its deck, up to this height above it (metres).")]
+    [Min(0.1f)] public float onShipJumpHeight = 3f;
     [Tooltip("Spawn each wave around the player's current position, so the player is always in the middle of its path " +
              "wherever they are on the map. Arena Center still sets which way is North.")]
     public bool spawnAroundPlayer = true;
@@ -260,7 +265,26 @@ public class WaterEventDirector : MonoBehaviour
         if (wave.renderer != null) wave.renderer.enabled = true;
         if (wave.surface != null) wave.surface.ResetPoseHistory();
     }
-    private bool SnakeBlocksWaves => noWavesDuringSnakePath && SnakePath.AnyRunning;
+    private bool SnakeBlocksWaves => (noWavesDuringSnakePath && SnakePath.AnyRunning) || (noWavesWhileOnShip && PlayerOnShip());
+
+    private PlayerMovement shipCheckPlayer;
+    private CharacterController shipCheckController;
+    // True while a ship or floating boat is directly under the player (standing, or jumping on its deck).
+    private bool PlayerOnShip()
+    {
+        if (shipCheckPlayer == null)
+        {
+            shipCheckPlayer = CheckpointManager.Instance != null && CheckpointManager.Instance.player != null
+                ? CheckpointManager.Instance.player : FindFirstObjectByType<PlayerMovement>();
+            if (shipCheckPlayer != null) shipCheckController = shipCheckPlayer.GetComponent<CharacterController>();
+        }
+        if (shipCheckPlayer == null || shipCheckController == null || !shipCheckController.enabled) return false;
+        Vector3 feet = shipCheckPlayer.transform.TransformPoint(shipCheckController.center) +
+                       Vector3.down * (shipCheckController.height * 0.5f - shipCheckController.radius);
+        if (!Physics.SphereCast(feet + Vector3.up * 0.1f, shipCheckController.radius * 0.9f, Vector3.down, out RaycastHit hit,
+                                onShipJumpHeight + 0.1f, ~0, QueryTriggerInteraction.Ignore)) return false;
+        return WaterHazardSurface.IsMovingCover(hit.collider);
+    }
     private float OceanHeight => ocean != null ? ocean.transform.position.y : (arenaCenter != null ? arenaCenter.position.y : transform.position.y);
 
     // Calm -> Moving (rise or drop) -> Holding -> Returning (to the scene height) -> Calm.

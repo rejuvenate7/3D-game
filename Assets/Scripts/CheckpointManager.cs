@@ -20,6 +20,9 @@ public class CheckpointManager : MonoBehaviour
 
     [SerializeField] private Vector3 currentCheckpointPosition;
     [SerializeField] private Quaternion currentCheckpointRotation;
+    // The checkpoint you last reached. Respawns use its spawn point's CURRENT position, so a checkpoint
+    // on a floating or sailing ship always puts you back on the ship, wherever (and at whatever height) it is now.
+    private Checkpoint currentCheckpoint;
     private bool hasCheckpoint;
     private readonly HashSet<Checkpoint> visited = new HashSet<Checkpoint>();
     private CharacterController controller;
@@ -105,6 +108,7 @@ public class CheckpointManager : MonoBehaviour
         }
         visited.Add(checkpoint);
         SetCheckpoint(position, rotation);
+        currentCheckpoint = checkpoint;
         CurrentCheckpointName = string.IsNullOrWhiteSpace(checkpoint.checkpointName) ? checkpoint.name : checkpoint.checkpointName;
         checkpoint.PlayFeedback();
         WaterAnnouncements.Post(CurrentCheckpointName + " saved", 3f);
@@ -115,17 +119,22 @@ public class CheckpointManager : MonoBehaviour
     {
         currentCheckpointPosition = position;
         currentCheckpointRotation = rotation;
+        currentCheckpoint = null;
         hasCheckpoint = true;
         CurrentCheckpointName = "Checkpoint";
     }
     public bool TryGetCheckpoint(out Vector3 position, out Quaternion rotation)
     {
         position = currentCheckpointPosition; rotation = currentCheckpointRotation;
+        if (hasCheckpoint && currentCheckpoint != null && currentCheckpoint.TryGetSpawn(out Vector3 live, out Quaternion liveRotation))
+        {
+            position = live; rotation = liveRotation;
+        }
         return hasCheckpoint;
     }
     public void ClearCheckpoints()
     {
-        hasCheckpoint = false; visited.Clear(); CurrentCheckpointName = "Start";
+        hasCheckpoint = false; visited.Clear(); CurrentCheckpointName = "Start"; currentCheckpoint = null;
     }
     public bool HandleWaterDeath(PlayerMovement source)
     {
@@ -150,6 +159,9 @@ public class CheckpointManager : MonoBehaviour
         {
             // Preserve the existing director's Reset Hazards On Death preference for ordinary deaths.
             WaterEventDirector.Active?.HandlePlayerDeath();
+            // The water may have just reset: move floating ships to their new height NOW (not next frame),
+            // so a checkpoint on a ship is at the right place before we respawn there.
+            FollowOceanHeight.SnapAllNow();
             if (TryGetCheckpoint(out Vector3 position, out Quaternion rotation)) player.RespawnAt(position, rotation);
             else RespawnAtStart();
             GrantGrace();

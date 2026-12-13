@@ -47,7 +47,23 @@ public class FollowOceanHeight : MonoBehaviour
         ready = true;
     }
 
-    private void Update()
+    // Every floating object, so a respawn can update them all instantly after the water resets.
+    private static readonly System.Collections.Generic.List<FollowOceanHeight> all = new System.Collections.Generic.List<FollowOceanHeight>();
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ClearRegistry() { all.Clear(); }
+    private void OnEnable() { if (!all.Contains(this)) all.Add(this); }
+    private void OnDisable() { all.Remove(this); }
+
+    // Moves every floating object to its correct height for the ocean right now (used on respawn).
+    public static void SnapAllNow()
+    {
+        foreach (FollowOceanHeight f in all) if (f != null && f.isActiveAndEnabled) f.Apply(false);
+        Physics.SyncTransforms();
+    }
+
+    private void Update() { Apply(true); }
+
+    private void Apply(bool allowCarry)
     {
         if (!ready || ocean == null) return;
         float bob = bobHeight > 0f ? Mathf.Sin(Time.time * Mathf.PI * 2f / bobPeriod + phase) * bobHeight : 0f;
@@ -55,7 +71,7 @@ public class FollowOceanHeight : MonoBehaviour
         float delta = targetY - transform.position.y;
 
         // Carry the player first if they are standing on this object.
-        if (carryPlayer && Mathf.Abs(delta) > 0.00001f && PlayerStandingOnThis())
+        if (allowCarry && carryPlayer && Mathf.Abs(delta) > 0.00001f && PlayerStandingOnThis())
             playerController.Move(Vector3.up * delta);
 
         Vector3 position = transform.position;
