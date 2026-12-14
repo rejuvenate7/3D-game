@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 // Makes a background ship sail along a route you lay out, turning smoothly and easing around corners.
@@ -47,6 +48,16 @@ public class ShipSailing : MonoBehaviour
     [Tooltip("Which layers count as sea floor / land. Default: everything.")]
     public LayerMask groundLayers = ~0;
 
+    [Header("Keep away from other ships")]
+    [Tooltip("Slow down, steer aside and never overlap other sailing ships.")]
+    public bool avoidOtherShips = true;
+    [Tooltip("This ship's size for spacing, in metres (radius). 0 = worked out from the model automatically.")]
+    [Min(0f)] public float shipRadius = 0f;
+    [Tooltip("Extra empty water kept between ships, in metres.")]
+    [Min(0f)] public float safetyGap = 2f;
+    [Tooltip("Start slowing and steering aside when another ship is this many metres ahead (beyond touching).")]
+    [Min(1f)] public float avoidDistance = 12f;
+
     [Header("Player")]
     [Tooltip("Carry the player along when they stand on this ship (they move and turn with it).")]
     public bool carryPlayer = true;
@@ -87,8 +98,17 @@ public class ShipSailing : MonoBehaviour
     private static readonly float[] AvoidAngles = { 20f, -20f, 40f, -40f, 60f, -60f, 90f, -90f, 120f, -120f, 150f, -150f, 180f };
     private bool blocked;
 
+    // Every sailing ship, so they can keep clear of each other.
+    private static readonly List<ShipSailing> ships = new List<ShipSailing>();
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ClearShips() { ships.Clear(); }
+    private void OnEnable() { if (!ships.Contains(this)) ships.Add(this); }
+    private void OnDisable() { ships.Remove(this); }
+    private float radius = 3f;
+
     private void Start()
     {
+        radius = shipRadius > 0f ? shipRadius : AutoRadius();
         points = CollectPoints();
         follow = GetComponent<FollowOceanHeight>();
         player = FindFirstObjectByType<PlayerMovement>();
@@ -160,18 +180,23 @@ public class ShipSailing : MonoBehaviour
             blocked = !FindDeepHeading(wantedHeading, out float safeHeading) || (blocked && !IsDeepEnough(goal.position));
             if (!blocked) wantedHeading = safeHeading;
         }
+        // Other ships ahead: steer to starboard (right, like real boats) and slow down, so ships
+        // queue up or pass instead of sailing into each other. Both turning right also clears head-on meetings.
+        float shipSlow = 1f;
+        if (avoidOtherShips) AvoidShips(ref wantedHeading, out shipSlow);
         float turn = Mathf.DeltaAngle(heading, wantedHeading);
         float step = Mathf.Clamp(turn, -turnSpeed * dt, turnSpeed * dt);
         heading += step;
 
         // Ease off speed in sharp turns, and build up speed gently at the start.
         float sharpness = Mathf.Clamp01(Mathf.Abs(turn) / 90f);
-        float wantedSpeed = finished || blocked ? 0f : speed * (1f - slowInTurns * sharpness);
+        float wantedSpeed = finished || blocked ? 0f : speed * (1f - slowInTurns * sharpness) * shipSlow;
         float accel = speed / Mathf.Max(0.01f, accelerationTime);
         currentSpeed = Mathf.MoveTowards(currentSpeed, wantedSpeed, accel * dt);
 
         Vector3 forward = Quaternion.Euler(0f, heading, 0f) * Vector3.forward;
         Vector3 position = transform.position + forward * currentSpeed * dt; // Y is left to FollowOceanHeight.
+        if (avoidOtherShips) position += SeparationPush();               // Never overlap another ship.
         transform.position = new Vector3(position.x, transform.position.y, position.z);
 
         // Lean a little into the turn (roll), like a real ship.
@@ -198,6 +223,71 @@ public class ShipSailing : MonoBehaviour
         shipVelocity = moved / dt;
 
         if (!finished && toGoal.magnitude <= arriveDistance) Advance();
+    }
+
+    // ---------- Other ships ----------
+    private float AutoRadius()
+    {
+        Bounds bounds = new Bounds(transform.position, Vector3.zero);
+        bool any = false;
+        foreach (Renderer r in GetComponentsInChildren<Renderer>())
+        {
+            if (r is ParticleSystemRenderer || r.GetComponent<BoatWaterMask>() != null) continue;
+            if (!any) { bounds = r.bounds; any = true; } else bounds.Encapsulate(r.bounds);
+        }
+        // Half of the longer side: a circle that covers the hull's length.
+        return any ? Mathf.Max(1f, Mathf.Max(bounds.extents.x, bounds.extents.z)) : 3f;
+    }
+
+    private void AvoidShips(ref float wantedHeading, out float slow)
+    {
+        slow = 1f;
+        Vector3 forward = Quaternion.Euler(0f, heading, 0f) * Vector3.forward;
+        Vector3 right = new Vector3(forward.z, 0f, -forward.x);
+        float steer = 0f;
+        foreach (ShipSailing other in ships)
+        {
+            if (other == null || other == this || !other.isActiveAndEnabled) continue;
+            Vector3 offset = Flat(other.transform.position - transform.position);
+            float distance = offset.magnitude;
+            float touching = radius + other.radius + safetyGap;
+            float range = touching + avoidDistance;
+            if (distance > range || distance < 0.001f) continue;
+            float ahead = Vector3.Dot(offset / distance, forward);
+            if (ahead <= 0.1f) continue; // Behind or beside us: the other ship deals with it.
+            float closeness = 1f - Mathf.Clamp01((distance - touching) / Mathf.Max(0.01f, avoidDistance));
+            // Slow down the closer and more directly ahead it is (stop if nearly touching dead ahead).
+            slow = Mathf.Min(slow, 1f - closeness * ahead);
+            // Steer away from it: if it is clearly on our right, turn left; otherwise turn right (starboard rule,
+            // so two ships meeting head-on both turn right and pass each other).
+            float side = Vector3.Dot(offset / distance, right);
+            steer += closeness * ahead * (side > 0.25f ? -1f : 1f);
+        }
+        slow = Mathf.Clamp01(slow);
+        // Positive steer = turn right. Up to 70 degrees off the route while avoiding.
+        wantedHeading += Mathf.Clamp(steer, -1f, 1f) * 70f;
+    }
+
+    // Pushes this ship out of any ship it overlaps (each moves half, or all of it if the other can't move).
+    private Vector3 SeparationPush()
+    {
+        Vector3 push = Vector3.zero;
+        foreach (ShipSailing other in ships)
+        {
+            if (other == null || other == this || !other.isActiveAndEnabled) continue;
+            Vector3 offset = Flat(transform.position - other.transform.position);
+            float distance = offset.magnitude;
+            float minimum = radius + other.radius + safetyGap * 0.5f;
+            if (distance >= minimum) continue;
+            // Exactly on top of each other: pick a direction from this ship's position, so the two ships go different ways.
+            Vector3 away = distance > 0.001f ? offset / distance
+                         : Quaternion.Euler(0f, Mathf.Repeat(transform.position.x * 37f + transform.position.z * 11f, 360f), 0f) * Vector3.forward;
+            float share = other.blocked && !blocked ? 1f : 0.5f;
+            push += away * (minimum - distance) * share;
+        }
+        // Don't push onto land or into shallows.
+        if (push.sqrMagnitude > 0f && avoidShallowWater && !IsDeepEnough(transform.position + push)) return Vector3.zero;
+        return push;
     }
 
     // ---------- Water depth ----------
