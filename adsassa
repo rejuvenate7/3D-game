@@ -1,0 +1,31 @@
+warning: in the working copy of 'Assets/Materials/Wall.mat', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'Assets/Readme.asset', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'Assets/Readme.asset.meta', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'Assets/Scenes/SampleScene.unity', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'Assets/Scripts/Checkpoint.cs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'Assets/Scripts/CheckpointManager.cs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'Assets/Scripts/ParkourHUD.cs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'Assets/Scripts/PlayerHealth.cs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'Assets/Scripts/PlayerMovement.cs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'Assets/Scripts/WaterContactRespawn.cs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'Assets/Settings/DefaultVolumeProfile.asset', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'Assets/Settings/SampleSceneProfile.asset', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'Assets/TutorialInfo/Scripts/Editor/ReadmeEditor.cs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'Assets/TutorialInfo/Scripts/Readme.cs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'Assets/TutorialInfo/Scripts/Readme.cs.meta', LF will be replaced by CRLF the next time Git touches it
+ Assets/Materials/Wall.mat                          |   12 [32m+[m[31m-[m
+ Assets/Readme.asset                                |   48 [32m+[m[31m-[m
+ Assets/Readme.asset.meta                           |    6 [32m+[m[31m-[m
+ Assets/Scenes/SampleScene.unity                    | 4717 [32m+++++++++++++++[m[31m-----[m
+ Assets/Scripts/Checkpoint.cs                       |  133 [32m+[m[31m-[m
+ Assets/Scripts/CheckpointManager.cs                |  170 [32m+[m[31m-[m
+ Assets/Scripts/ParkourHUD.cs                       |   45 [32m+[m[31m-[m
+ Assets/Scripts/PlayerHealth.cs                     |   27 [32m+[m[31m-[m
+ Assets/Scripts/PlayerMovement.cs                   |   18 [32m+[m[31m-[m
+ Assets/Scripts/WaterContactRespawn.cs              |   19 [32m+[m[31m-[m
+ Assets/Settings/DefaultVolumeProfile.asset         |    8 [32m+[m[31m-[m
+ Assets/Settings/SampleSceneProfile.asset           |   98 [32m+[m[31m-[m
+ Assets/TutorialInfo/Scripts/Editor/ReadmeEditor.cs |  378 [32m+[m[31m-[m
+ Assets/TutorialInfo/Scripts/Readme.cs              |   22 [32m+[m[31m-[m
+ Assets/TutorialInfo/Scripts/Readme.cs.meta         |    2 [32m+[m[31m-[m
+ 15 files changed, 4196 insertions(+), 1507 deletions(-)
