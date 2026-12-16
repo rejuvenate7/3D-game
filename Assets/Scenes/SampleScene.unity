@@ -16798,7 +16798,11 @@ AudioSource:
   m_audioClip: {fileID: 0}
   m_Resource: {fileID: 8300000, guid: 9f9936408e79c8d4592bf419b0586298, type: 3}
   m_PlayOnAwake: 0
+<<<<<<< Updated upstream
   m_Volume: 0.243
+=======
+  m_Volume: 0.374
+>>>>>>> Stashed changes
   m_Pitch: 1
   Loop: 0
   Mute: 0
@@ -16895,7 +16899,11 @@ AudioSource:
   m_audioClip: {fileID: 0}
   m_Resource: {fileID: 8300000, guid: ce0eebdac387ca346bdeb16416dd1bb2, type: 3}
   m_PlayOnAwake: 0
+<<<<<<< Updated upstream
   m_Volume: 0.198
+=======
+  m_Volume: 0.287
+>>>>>>> Stashed changes
   m_Pitch: 1
   Loop: 0
   Mute: 0
