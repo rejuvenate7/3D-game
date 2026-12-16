@@ -87,8 +87,41 @@ public class ShipSailing : MonoBehaviour
     private static readonly float[] AvoidAngles = { 20f, -20f, 40f, -40f, 60f, -60f, 90f, -90f, 120f, -120f, 150f, -150f, 180f };
     private bool blocked;
 
+    // Every ship, and where it was when the scene started, so a full restart can put them all back.
+    private static readonly System.Collections.Generic.List<ShipSailing> allShips = new System.Collections.Generic.List<ShipSailing>();
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ClearShips() { allShips.Clear(); }
+    private Vector3 startPosition;
+    private Quaternion startRotation;
+    private bool startSaved;
+
+    private void OnDestroy() { allShips.Remove(this); }
+
+    // Puts every ship back exactly where it was placed in the scene, as if the game had just started.
+    public static void ResetAllShips()
+    {
+        foreach (ShipSailing ship in allShips) if (ship != null) ship.ResetToStart();
+        Physics.SyncTransforms();
+    }
+
+    public void ResetToStart()
+    {
+        if (!startSaved) return;
+        transform.SetPositionAndRotation(startPosition, startRotation);
+        if (follow != null) follow.ResetToStart();
+        heading = startRotation.eulerAngles.y - modelYawOffset;
+        currentSpeed = 0f; lean = 0f;
+        finished = false; blocked = false; direction = 1;
+        wasRiding = false; shipVelocity = Vector3.zero;
+        if (points != null && points.Length > 0) target = startAtNearestWaypoint ? NearestPoint() : 0;
+    }
+
     private void Start()
     {
+        startPosition = transform.position;
+        startRotation = transform.rotation;
+        startSaved = true;
+        if (!allShips.Contains(this)) allShips.Add(this);
         points = CollectPoints();
         follow = GetComponent<FollowOceanHeight>();
         player = FindFirstObjectByType<PlayerMovement>();

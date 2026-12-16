@@ -25,7 +25,8 @@ public class FollowOceanHeight : MonoBehaviour
     public bool carryPlayer = true;
 
     private float oceanStartY, objectStartY, phase;
-    private Quaternion startRotation;
+    private Quaternion startRotation, placedRotation;
+    private Vector3 placedPosition;
     // The direction the object faces before rocking is added. ShipSailing updates this as it steers.
     public Quaternion BaseRotation { get => startRotation; set => startRotation = value; }
     private bool ready;
@@ -41,6 +42,7 @@ public class FollowOceanHeight : MonoBehaviour
         oceanStartY = ocean.position.y;
         objectStartY = transform.position.y;
         startRotation = transform.rotation;
+        placedPosition = transform.position; placedRotation = transform.rotation;
         phase = Random.value * Mathf.PI * 2f; // So several boats don't bob in sync.
         player = FindFirstObjectByType<PlayerMovement>();
         if (player != null) playerController = player.GetComponent<CharacterController>();
@@ -94,6 +96,15 @@ public class FollowOceanHeight : MonoBehaviour
         if (!Physics.SphereCast(feet + Vector3.up * 0.1f, playerController.radius * 0.9f, Vector3.down, out RaycastHit hit,
                                 playerController.skinWidth + 0.35f, ~0, QueryTriggerInteraction.Ignore)) return false;
         return hit.collider != null && hit.collider.transform.IsChildOf(transform);
+    }
+
+    // Back to exactly where it was placed in the scene (used when the run fully restarts).
+    public void ResetToStart()
+    {
+        if (!ready) return;
+        startRotation = placedRotation;
+        transform.SetPositionAndRotation(placedPosition, placedRotation);
+        Apply(false); // Then to the right height for the current water level.
     }
 
     // Re-measure the offset (e.g. after moving the object while playing).

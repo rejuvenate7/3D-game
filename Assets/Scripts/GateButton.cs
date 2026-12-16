@@ -22,6 +22,29 @@ public class GateButton : MonoBehaviour
     private CharacterController playerController;
     private bool playerInTrigger, wasInRange, opened, warnedMissingTrigger;
 
+    // Every gate button, so a full restart can close all gates again.
+    private static readonly System.Collections.Generic.List<GateButton> all = new System.Collections.Generic.List<GateButton>();
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ClearRegistry() { all.Clear(); }
+    private void OnEnable() { if (!all.Contains(this)) all.Add(this); }
+    private void OnDisable() { all.Remove(this); }
+
+    public static void ResetAllGates()
+    {
+        foreach (GateButton button in all) if (button != null) button.ResetGate();
+    }
+
+    // Gate back down (the Animator's starting state) and the button usable again.
+    public void ResetGate()
+    {
+        opened = false; wasInRange = false;
+        if (gateSound != null) gateSound.Stop();
+        if (gateAnimator == null) return;
+        if (!warnedMissingTrigger) gateAnimator.ResetTrigger(raiseTrigger);
+        gateAnimator.Rebind();
+        gateAnimator.Update(0f);
+    }
+
     private void Start()
     {
         FindPlayer();

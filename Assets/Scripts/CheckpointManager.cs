@@ -180,6 +180,10 @@ public class CheckpointManager : MonoBehaviour
         // Calm-spawn mode always cleans up a finished/restarted run, even if
         // the old optional water-reset preference was unchecked.
         if (director != null && (resetWaterOnFullRestart || director.onlyDuringRun)) director.ResetHazards();
+        // Fresh run: ships back where they were placed, at the right height for the water, and gates closed.
+        ShipSailing.ResetAllShips();
+        FollowOceanHeight.SnapAllNow();
+        GateButton.ResetAllGates();
         RespawnAtStart();
         GrantGrace();
         timer.ObserveSpawn(spawnArea != null && spawnArea.Contains(player));
