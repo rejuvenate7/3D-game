@@ -383,7 +383,7 @@ public class SnakePath : MonoBehaviour
         if (shader == null) shader = Shader.Find("Particles/Standard Unlit");
         if (shader != null)
         {
-            particleMaterial = new Material(shader);
+            particleMaterial = ParticleMaterialUtility.Create(shader);
             particleTexture = new Texture2D(32, 32, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
             for (int y = 0; y < 32; y++)
                 for (int x = 0; x < 32; x++)
@@ -395,7 +395,6 @@ public class SnakePath : MonoBehaviour
             particleTexture.Apply();
             if (particleMaterial.HasProperty("_BaseMap")) particleMaterial.SetTexture("_BaseMap", particleTexture);
             if (particleMaterial.HasProperty("_MainTex")) particleMaterial.SetTexture("_MainTex", particleTexture);
-            if (particleMaterial.HasProperty("_BaseColor")) particleMaterial.SetColor("_BaseColor", Color.white);
             if (particleMaterial.HasProperty("_Surface")) particleMaterial.SetFloat("_Surface", 1f);
             if (particleMaterial.HasProperty("_Blend")) particleMaterial.SetFloat("_Blend", 2f); // Additive.
             if (particleMaterial.HasProperty("_SrcBlend")) particleMaterial.SetFloat("_SrcBlend", 5f); // SrcAlpha

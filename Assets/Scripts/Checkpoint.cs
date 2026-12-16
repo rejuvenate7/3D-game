@@ -102,7 +102,7 @@ public class Checkpoint : MonoBehaviour
         if (shader == null) shader = Shader.Find("Particles/Standard Unlit");
         if (shader != null)
         {
-            generatedMaterial = new Material(shader);
+            generatedMaterial = ParticleMaterialUtility.Create(shader);
             generatedTexture = new Texture2D(32, 32, TextureFormat.RGBA32, false);
             generatedTexture.wrapMode = TextureWrapMode.Clamp;
             for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++)
@@ -113,7 +113,6 @@ public class Checkpoint : MonoBehaviour
             generatedTexture.Apply();
             if (generatedMaterial.HasProperty("_BaseMap")) generatedMaterial.SetTexture("_BaseMap", generatedTexture);
             if (generatedMaterial.HasProperty("_MainTex")) generatedMaterial.SetTexture("_MainTex", generatedTexture);
-            if (generatedMaterial.HasProperty("_BaseColor")) generatedMaterial.SetColor("_BaseColor", Color.white);
             if (generatedMaterial.HasProperty("_Surface")) generatedMaterial.SetFloat("_Surface", 1f);
             if (generatedMaterial.HasProperty("_SrcBlend")) generatedMaterial.SetFloat("_SrcBlend", 5f);
             if (generatedMaterial.HasProperty("_DstBlend")) generatedMaterial.SetFloat("_DstBlend", 10f);
